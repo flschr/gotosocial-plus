@@ -462,3 +462,35 @@ func maxStatusID(metas []*StatusMeta) string {
 	}
 	return max
 }
+
+// Regression test (found by the fedibench interop lab): a home timeline cache holding exactly
+// one entry must still accept newer statuses. go-structr v0.9.18 set only
+// the head key when the list had one element (head == tail), leaving the
+// tail key nil, and InsertOne then skipped every new status ("beyond end
+// of the timeline") until the cache was rebuilt, e.g. by a restart.
+func TestStatusTimelineInsertAfterSingleEntry(t *testing.T) {
+	var tt StatusTimeline
+	tt.Init(1000)
+
+	// Mark preloaded (as after a user read their home timeline).
+	assert.NoError(t, tt.preloader.CheckPreload(func() error { return nil }))
+
+	// The user's only status so far (e.g. their own first post).
+	tt.cache.Insert(&StatusMeta{ID: "01M8GY00000000000000000001", AccountID: "01ACCOUNT0000000000000000A"})
+	if assert.NotNil(t, tt.cache.Tail(), "tail of a one-entry timeline") {
+		assert.Equal(t, "01M8GY00000000000000000001", *tt.cache.Tail())
+	}
+
+	// A newer status from a just-followed account arrives.
+	tt.InsertOne(&gtsmodel.Status{ID: "01M8GY00000000000000000002", AccountID: "01ACCOUNT0000000000000000B"})
+	assert.Equal(t, 2, tt.cache.Len(), "newer status inserted")
+
+	// Removing the tail entry must move the tail, not leave a stale key.
+	tt.RemoveByStatusIDs("01M8GY00000000000000000001")
+	if assert.NotNil(t, tt.cache.Tail()) {
+		assert.Equal(t, "01M8GY00000000000000000002", *tt.cache.Tail())
+	}
+	tt.RemoveByStatusIDs("01M8GY00000000000000000002")
+	assert.Nil(t, tt.cache.Tail(), "empty timeline has no tail")
+	assert.Nil(t, tt.cache.Head(), "empty timeline has no head")
+}

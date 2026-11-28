@@ -34,7 +34,7 @@ require (
 	codeberg.org/gruf/go-sched v1.3.1
 	codeberg.org/gruf/go-split v1.2.1
 	codeberg.org/gruf/go-storage v0.6.1
-	codeberg.org/gruf/go-structr v0.9.18
+	codeberg.org/gruf/go-structr v0.9.20
 	github.com/DmitriyVTitov/size v1.5.0
 	github.com/KimMachineGun/automemlimit v0.7.5
 	github.com/SherClockHolmes/webpush-go v1.4.0
@@ -106,7 +106,7 @@ require (
 	code.superseriousbusiness.org/go-jpeg-image-structure/v2 v2.3.0 // indirect
 	code.superseriousbusiness.org/go-png-image-structure/v2 v2.3.0 // indirect
 	codeberg.org/gruf/go-kv v1.6.5 // indirect
-	codeberg.org/gruf/go-mangler/v2 v2.0.10 // indirect
+	codeberg.org/gruf/go-mangler/v2 v2.0.12 // indirect
 	codeberg.org/gruf/go-maps v1.0.4 // indirect
 	codeberg.org/gruf/go-xunsafe v0.0.0-20260820215719-ea52483480e5 // indirect
 	dario.cat/mergo v1.0.2 // indirect
