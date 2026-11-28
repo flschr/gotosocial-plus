@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,7 @@ func (suite *AuthAuthorizeTestSuite) TestPKCEAcrossSignInAndTokenExchange() {
 	verifier := strings.Repeat("a", 43)
 	digest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+	stateField := regexp.MustCompile(`name="authorization_state" value="([^"]+)"`)
 
 	for _, tc := range []struct {
 		name       string
@@ -194,20 +196,40 @@ func (suite *AuthAuthorizeTestSuite) TestPKCEAcrossSignInAndTokenExchange() {
 				query.Set("code_challenge_method", tc.method)
 			}
 			authPath := "/oauth" + auth.OauthAuthorizePath
-			start := request(http.MethodGet, authPath+"?"+query.Encode(), nil)
+			startPath := authPath + "?" + query.Encode()
+			start := request(http.MethodGet, startPath, nil)
 			if tc.authStatus == http.StatusBadRequest {
 				suite.Equal(http.StatusBadRequest, start.Code)
 				return
 			}
 			suite.Require().Equal(http.StatusSeeOther, start.Code)
 			suite.Require().Equal("/auth"+auth.AuthSignInPath, start.Header().Get("Location"))
-			login := request(http.MethodPost, start.Header().Get("Location"), url.Values{
+			loginForm := url.Values{
 				"username": {suite.testUsers["local_account_1"].Email}, "password": {"password"},
-			})
+			}
+			login := request(http.MethodPost, start.Header().Get("Location"), loginForm)
 			suite.Require().Equal(http.StatusFound, login.Code)
 			suite.Require().Equal(authPath, login.Header().Get("Location"))
-			suite.Require().Equal(http.StatusOK, request(http.MethodGet, authPath, nil).Code)
-			authorize := request(http.MethodPost, authPath, nil)
+			readConsent := func() string {
+				page := request(http.MethodGet, authPath, nil)
+				suite.Require().Equal(http.StatusOK, page.Code)
+				match := stateField.FindStringSubmatch(page.Body.String())
+				suite.Require().Len(match, 2)
+				return match[1]
+			}
+			consent := url.Values{"authorization_state": {readConsent()}}
+			if tc.name == "matching verifier" {
+				// A fresh request supersedes the previous consent page even
+				// when the browser already has an authenticated session.
+				restart := request(http.MethodGet, startPath, nil)
+				suite.Require().Equal(http.StatusSeeOther, restart.Code)
+				suite.Require().Equal(http.StatusFound, request(http.MethodPost, restart.Header().Get("Location"), loginForm).Code)
+				stale := request(http.MethodPost, authPath, consent)
+				suite.Equal(http.StatusBadRequest, stale.Code)
+				suite.Empty(stale.Header().Get("Location"))
+				consent.Set("authorization_state", readConsent())
+			}
+			authorize := request(http.MethodPost, authPath, consent)
 			suite.Require().Equal(tc.authStatus, authorize.Code)
 			if tc.authStatus != http.StatusFound {
 				suite.Empty(authorize.Header().Get("Location"))
@@ -238,6 +260,22 @@ func (suite *AuthAuthorizeTestSuite) TestPKCEAcrossSignInAndTokenExchange() {
 			}
 		})
 	}
+}
+
+func (suite *AuthAuthorizeTestSuite) TestAuthorizationSessionFromBeforePKCEFixRequiresRestart() {
+	body := url.Values{"authorization_state": {"old-state"}}.Encode()
+	ctx, recorder := suite.newContext(http.MethodPost, "oauth/authorize", []byte(body), "application/x-www-form-urlencoded")
+	session := sessions.Default(ctx)
+	session.Set("userid", suite.testUsers["local_account_1"].ID)
+	session.Set("response_type", "code")
+	session.Set("client_id", suite.testApplications["application_1"].ClientID)
+	session.Set("redirect_uri", "http://localhost:8080")
+	session.Set("scope", "read")
+	session.Set("internal_state", "old-state")
+	suite.Require().NoError(session.Save())
+	suite.authModule.AuthorizePOSTHandler(ctx)
+	suite.Equal(http.StatusBadRequest, recorder.Code)
+	suite.Empty(recorder.Header().Get("Location"))
 }
 
 // A password-only session must not issue an authorization code before 2FA.

@@ -32,6 +32,17 @@ type ApplicationTestSuite struct {
 	BunDBStandardTestSuite
 }
 
+func (suite *ApplicationTestSuite) TestAuthorizationCodeCanBeConsumedOnlyOnce() {
+	ctx := suite.T().Context()
+	code := suite.testTokens["local_account_1_user_authorization_token"].Code
+	_, err := suite.db.GetTokenByCode(ctx, code)
+	suite.Require().NoError(err)
+	suite.Require().NoError(suite.db.DeleteTokenByCode(ctx, code))
+	suite.ErrorIs(suite.db.DeleteTokenByCode(ctx, code), db.ErrNoEntries)
+	_, err = suite.db.GetTokenByCode(ctx, code)
+	suite.ErrorIs(err, db.ErrNoEntries)
+}
+
 func (suite *ApplicationTestSuite) TestGetApplicationBy() {
 	t := suite.T()
 

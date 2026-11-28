@@ -471,12 +471,12 @@ func (a *applicationDB) DeleteTokenByID(ctx context.Context, id string) error {
 func (a *applicationDB) DeleteTokenByCode(ctx context.Context, code string) error {
 	var token gtsmodel.Token
 
-	_, err := a.db.NewDelete().
+	err := a.db.NewDelete().
 		Model(&token).
 		Where("? = ?", bun.Ident("code"), code).
 		Returning("?", bun.Ident("id")).
-		Exec(ctx)
-	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		Scan(ctx)
+	if err != nil {
 		return err
 	}
 

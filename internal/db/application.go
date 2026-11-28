@@ -67,7 +67,8 @@ type Application interface {
 	// DeleteTokenByID deletes client oauth token from database with ID.
 	DeleteTokenByID(ctx context.Context, id string) error
 
-	// DeleteTokenByCode deletes client oauth token from database with code.
+	// DeleteTokenByCode consumes an authorization code and returns ErrNoEntries
+	// when another exchange has already consumed it.
 	DeleteTokenByCode(ctx context.Context, code string) error
 
 	// DeleteTokenByAccess deletes client oauth token from database with access code.

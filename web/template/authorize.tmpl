@@ -22,6 +22,7 @@
     <section class="with-form" aria-labelledby="authorize">
         <h2 id="authorize">Authorize app</h2>
         <form action="/oauth/authorize" method="POST">
+            <input type="hidden" name="authorization_state" value="{{ .authorizationState }}">
             <p>Hi <b>{{- .user -}}</b>!</p>
             <p>
                 Application
