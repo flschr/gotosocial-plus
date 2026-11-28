@@ -18,6 +18,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -195,6 +196,10 @@ func (m *Module) AuthorizePOSTHandler(c *gin.Context) {
 		return
 	}
 
+	// Read the PKCE parameters before clearing the authorization session.
+	codeChallenge, _ := s.Get(sessionCodeChallenge).(string)
+	codeChallengeMethod, _ := s.Get(sessionCodeChallengeMethod).(string)
+
 	// If we're redirecting to our OOB token handler,
 	// we need to keep the session around so the OOB
 	// handler can extract values from it. Otherwise,
@@ -213,6 +218,10 @@ func (m *Module) AuthorizePOSTHandler(c *gin.Context) {
 		sessionScope:        {scope},
 		sessionUserID:       {user.ID},
 		sessionForceLogin:   {forceLogin},
+	}
+	if codeChallenge != "" {
+		c.Request.Form.Set("code_challenge", codeChallenge)
+		c.Request.Form.Set("code_challenge_method", codeChallengeMethod)
 	}
 
 	if clientState != "" {
@@ -243,6 +252,11 @@ func (m *Module) redirectAuthFormToSignIn(c *gin.Context) {
 		m.clearSessionWithBadRequest(c, s, err, err.Error(), oauth.HelpfulAdvice)
 		return
 	}
+	if form.CodeChallenge == nil && form.CodeChallengeMethod != "" {
+		const message = "code_challenge_method requires code_challenge"
+		m.clearSessionWithBadRequest(c, s, errors.New(message), message, oauth.HelpfulAdvice)
+		return
+	}
 
 	// If scope isn't set default to read.
 	//
@@ -263,6 +277,13 @@ func (m *Module) redirectAuthFormToSignIn(c *gin.Context) {
 	s.Set(sessionScope, form.Scope)
 	s.Set(sessionInternalState, uuid.NewString())
 	s.Set(sessionClientState, form.State)
+	if form.CodeChallenge != nil {
+		s.Set(sessionCodeChallenge, *form.CodeChallenge)
+		s.Set(sessionCodeChallengeMethod, form.CodeChallengeMethod)
+	} else {
+		s.Delete(sessionCodeChallenge)
+		s.Delete(sessionCodeChallengeMethod)
+	}
 
 	m.mustSaveSession(s)
 	c.Redirect(http.StatusSeeOther, "/auth"+AuthSignInPath)

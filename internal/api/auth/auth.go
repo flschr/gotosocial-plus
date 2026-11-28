@@ -65,6 +65,9 @@ const (
 	sessionClientState       = "client_state"
 	sessionClaims            = "claims"
 	sessionAppID             = "app_id"
+
+	sessionCodeChallenge       = "code_challenge"
+	sessionCodeChallengeMethod = "code_challenge_method"
 )
 
 type Module struct {
