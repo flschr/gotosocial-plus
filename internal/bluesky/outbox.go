@@ -74,16 +74,9 @@ func reconcileConnectionOutbox(ctx context.Context, state *state.State, connecti
 				}
 				continue
 			}
-			isReply, err := IsReplyTarget(ctx, state, status)
-			if err != nil {
-				return err
-			}
-			if ShouldUpsertMappedStatus(status, connection, isReply) {
-				_, err = QueueStatus(ctx, state, status)
-			} else {
-				_, err = QueueDelete(ctx, state, mapping.AccountID, status.ID)
-			}
-			if err != nil {
+			// Let delivery choose whether to update or remove the mapping
+			// using the current status and connection settings.
+			if _, err := QueueStatus(ctx, state, status); err != nil {
 				return err
 			}
 			continue

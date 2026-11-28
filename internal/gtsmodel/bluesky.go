@@ -80,6 +80,8 @@ type BlueskyDelivery struct {
 	LastError     string    `bun:",nullzero"`
 	LastErrorCode string    `bun:",nullzero"`
 	DeadLetter    bool      `bun:",notnull,default:false"`
+	// WriteStarted is durable evidence that the remote record may already exist.
+	WriteStarted bool `bun:",notnull,default:false"`
 }
 
 // BlueskyOAuthState stores one short-lived, encrypted authorization request.

@@ -298,6 +298,7 @@ func (b *blueskyDB) DeleteBlueskyConnectionDataByAccountID(ctx context.Context, 
 		// exact remote mappings so they can resume after reconnect.
 		_, err := tx.NewDelete().Model((*gtsmodel.BlueskyDelivery)(nil)).
 			Where("account_id = ?", accountID).
+			Where("write_started = ?", false).
 			Where("status_id NOT IN (SELECT status_id FROM bluesky_posts WHERE account_id = ?)", accountID).
 			Exec(ctx)
 		return err
@@ -343,6 +344,7 @@ func (b *blueskyDB) ClearBlueskyConnectionData(ctx context.Context, connection *
 		}
 		_, err = tx.NewDelete().Model((*gtsmodel.BlueskyDelivery)(nil)).
 			Where("account_id = ?", connection.AccountID).
+			Where("write_started = ?", false).
 			Where("status_id NOT IN (SELECT status_id FROM bluesky_posts WHERE account_id = ?)", connection.AccountID).
 			Exec(ctx)
 		return err

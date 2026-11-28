@@ -67,15 +67,11 @@ func ShouldQueueNewStatus(status *gtsmodel.Status, connection *gtsmodel.BlueskyC
 }
 
 // publishStatus is called after ProcessDelivery checks the current policy under the account lock.
-func publishStatus(ctx context.Context, state *state.State, status *gtsmodel.Status, card *apimodel.Card, connection *gtsmodel.BlueskyConnection, existingPost *gtsmodel.BlueskyPost, replyTarget *blueskyReplyTarget) error {
+func publishStatus(ctx context.Context, state *state.State, status *gtsmodel.Status, card *apimodel.Card, connection *gtsmodel.BlueskyConnection, existingPost *gtsmodel.BlueskyPost, replyTarget *blueskyReplyTarget, delivery *gtsmodel.BlueskyDelivery) error {
 	rkey, err := recordKeyForStatusID(status.ID)
 	if err != nil {
 		return fmt.Errorf("derive Bluesky record key: %w", err)
 	}
-	if err := state.DB.PopulateStatus(ctx, status); err != nil {
-		return fmt.Errorf("populate status for Bluesky: %w", err)
-	}
-
 	client, err := authenticatedClient(ctx, state, connection)
 	if err != nil {
 		return err
@@ -137,6 +133,14 @@ func publishStatus(ctx context.Context, state *state.State, status *gtsmodel.Sta
 
 	// A deterministic record key makes retries idempotent even if a network
 	// failure happens after Bluesky accepted the write but before we saw it.
+	delivery.WriteStarted = true
+	claimed, err := state.DB.UpdateClaimedBlueskyDelivery(ctx, delivery, "write_started")
+	if err != nil {
+		return fmt.Errorf("record Bluesky write intent: %w", err)
+	}
+	if !claimed {
+		return nil
+	}
 	endpoint, _ := syntax.ParseNSID("com.atproto.repo.putRecord")
 	var response createRecordResponse
 	if err := client.Post(ctx, endpoint, map[string]any{

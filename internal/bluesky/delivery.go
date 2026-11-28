@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"code.superseriousbusiness.org/gotosocial/internal/db"
+	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
@@ -52,55 +53,46 @@ func queueDelivery(ctx context.Context, state *state.State, accountID, statusID,
 
 func ProcessDelivery(ctx context.Context, state *state.State, converter *typeutils.Converter, delivery *gtsmodel.BlueskyDelivery) error {
 	defer lockAccount(delivery.AccountID)()
-	if delivery.Action == deliveryDelete {
-		if err := deleteStatus(ctx, state, delivery.StatusID, false, false); err != nil {
-			return recordDeliveryFailure(ctx, state, delivery, err)
-		}
-		return completeDelivery(ctx, state, delivery)
-	}
-	status, err := state.DB.GetStatusByID(ctx, delivery.StatusID)
+	// A delivery can be replaced or completed while this worker waits for the lock.
+	current, err := state.DB.GetBlueskyDeliveryByStatusID(ctx, delivery.StatusID)
 	if errors.Is(err, db.ErrNoEntries) {
-		if _, mappingErr := state.DB.GetBlueskyPostByStatusID(ctx, delivery.StatusID); mappingErr == nil {
-			if err := deleteStatus(ctx, state, delivery.StatusID, false, false); err != nil {
-				return recordDeliveryFailure(ctx, state, delivery, err)
-			}
-			return completeDelivery(ctx, state, delivery)
-		}
-		return completeDelivery(ctx, state, delivery)
+		return nil
 	}
 	if err != nil {
 		return recordDeliveryFailure(ctx, state, delivery, err)
 	}
+	if delivery.ClaimID == "" || current.ID != delivery.ID || current.AccountID != delivery.AccountID ||
+		current.Generation != delivery.Generation || current.ClaimID != delivery.ClaimID {
+		return nil
+	}
+	delivery = current
+	mapping, err := state.DB.GetBlueskyPostByStatusID(ctx, delivery.StatusID)
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		return recordDeliveryFailure(ctx, state, delivery, err)
+	}
+	if delivery.Action == deliveryDelete {
+		return removeDeliveryRecord(ctx, state, delivery, mapping)
+	}
+
+	status, err := state.DB.GetStatusByID(gtscontext.SetBarebones(ctx), delivery.StatusID)
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		return recordDeliveryFailure(ctx, state, delivery, err)
+	}
+	if status == nil || status.Flags.Deleted() || !EligibleForBlueskyStatus(status) {
+		return removeDeliveryRecord(ctx, state, delivery, mapping)
+	}
 	if status.AccountID != delivery.AccountID {
 		return recordDeliveryFailure(ctx, state, delivery, fmt.Errorf("Bluesky delivery belongs to a different account"))
 	}
-	if err := state.DB.PopulateStatus(ctx, status); err != nil {
-		return recordDeliveryFailure(ctx, state, delivery, err)
-	}
 	connection, err := state.DB.GetBlueskyConnectionByAccountID(ctx, status.AccountID)
 	if errors.Is(err, db.ErrNoEntries) {
-		if _, mappingErr := state.DB.GetBlueskyPostByStatusID(ctx, status.ID); mappingErr == nil {
+		if mapping != nil || delivery.WriteStarted {
 			return recordDeliveryFailure(ctx, state, delivery, &ConnectionError{Code: ErrorCodeData, Err: fmt.Errorf("saved Bluesky identity is unavailable: %w", err)})
 		}
 		return completeDelivery(ctx, state, delivery)
 	}
 	if err != nil {
 		return recordDeliveryFailure(ctx, state, delivery, err)
-	}
-	if !EligibleForBlueskyStatus(status) {
-		if _, mappingErr := state.DB.GetBlueskyPostByStatusID(ctx, status.ID); errors.Is(mappingErr, db.ErrNoEntries) {
-			return completeDelivery(ctx, state, delivery)
-		} else if mappingErr != nil {
-			return recordDeliveryFailure(ctx, state, delivery, mappingErr)
-		}
-		if err := deleteStatus(ctx, state, status.ID, false, false); err != nil {
-			return recordDeliveryFailure(ctx, state, delivery, err)
-		}
-		return completeDelivery(ctx, state, delivery)
-	}
-	mapping, mappingErr := state.DB.GetBlueskyPostByStatusID(ctx, status.ID)
-	if mappingErr != nil && !errors.Is(mappingErr, db.ErrNoEntries) {
-		return recordDeliveryFailure(ctx, state, delivery, mappingErr)
 	}
 	replyTarget, err := eligibleReplyTarget(ctx, state, status, mapping)
 	if err != nil {
@@ -110,20 +102,25 @@ func ProcessDelivery(ctx context.Context, state *state.State, converter *typeuti
 	// Settings may change after any upsert was queued. Re-evaluate both new
 	// posts and existing mappings under the current policy while the account
 	// lock is held, immediately before the first remote write.
-	if errors.Is(mappingErr, db.ErrNoEntries) && !ShouldQueueNewStatus(status, connection, isReply) {
-		return completeDelivery(ctx, state, delivery)
+	if (mapping == nil && !ShouldQueueNewStatus(status, connection, isReply)) ||
+		(mapping != nil && !ShouldUpsertMappedStatus(status, connection, isReply)) {
+		return removeDeliveryRecord(ctx, state, delivery, mapping)
 	}
-	if mappingErr == nil && !ShouldUpsertMappedStatus(status, connection, isReply) {
-		if err := deleteStatus(ctx, state, mapping.StatusID, false, false); err != nil {
-			return recordDeliveryFailure(ctx, state, delivery, err)
-		}
-		return completeDelivery(ctx, state, delivery)
+	if err := state.DB.PopulateStatus(ctx, status); err != nil {
+		return recordDeliveryFailure(ctx, state, delivery, err)
 	}
 	apiStatus, err := converter.StatusToAPIStatus(ctx, status, status.Account)
 	if err == nil {
-		err = publishStatus(ctx, state, status, apiStatus.Card, connection, mapping, replyTarget)
+		err = publishStatus(ctx, state, status, apiStatus.Card, connection, mapping, replyTarget, delivery)
 	}
 	if err != nil {
+		return recordDeliveryFailure(ctx, state, delivery, err)
+	}
+	return completeDelivery(ctx, state, delivery)
+}
+
+func removeDeliveryRecord(ctx context.Context, state *state.State, delivery *gtsmodel.BlueskyDelivery, mapping *gtsmodel.BlueskyPost) error {
+	if err := deleteStatusRecord(ctx, state, delivery.AccountID, delivery.StatusID, mapping, delivery.WriteStarted); err != nil {
 		return recordDeliveryFailure(ctx, state, delivery, err)
 	}
 	return completeDelivery(ctx, state, delivery)
