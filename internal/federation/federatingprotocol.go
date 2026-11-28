@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
+	"time"
 
 	"code.superseriousbusiness.org/activity/pub"
 	"code.superseriousbusiness.org/activity/streams"
@@ -34,6 +36,7 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
 	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
+	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/uris"
 	"codeberg.org/gruf/go-kv/v2"
 )
@@ -222,11 +225,21 @@ func (f *Federator) AuthenticatePostInbox(ctx context.Context, w http.ResponseWr
 	}
 
 	if pubKeyAuth.Handshaking {
-		// There is a mutal handshake occurring between us and
-		// the owner URI. Return 202 and leave as we can't do
-		// much else until the handshake procedure has finished.
-		w.WriteHeader(http.StatusAccepted)
-		return ctx, false, nil
+		// There is a handshake occurring between us and the owner URI
+		// (we are dereferencing the sender right now). Upstream answered
+		// 202 and dropped the activity, which the sender then never
+		// retried (fedibench interop lab, finding 5). The signature is
+		// already verified at this point: wait briefly for the handshake
+		// to finish and continue with the stored owner; if it does not
+		// finish in time, ask the sender to retry (503 + Retry-After).
+		owner := f.awaitHandshake(ctx, receiver.Username, pubKeyAuth.OwnerURI)
+		if owner == nil {
+			w.Header().Set("Retry-After", strconv.Itoa(HandshakeRetryAfter))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return ctx, false, nil
+		}
+		pubKeyAuth.Owner = owner
+		pubKeyAuth.Handshaking = false
 	}
 
 	// We have everything we need now, set the requesting
@@ -528,4 +541,41 @@ func (f *Federator) GetInbox(ctx context.Context, r *http.Request) (vocab.Activi
 	// IMPLEMENTATION NOTE: For GoToSocial, we serve GETS to outboxes and inboxes through
 	// the CLIENT API, not through the federation API, so we just do nothing here.
 	return streams.NewActivityStreamsOrderedCollectionPage(), nil
+}
+
+var (
+	// HandshakeWait is how long an inbox POST waits for an ongoing
+	// dereference of its sender to finish (fedibench interop lab, finding 5).
+	HandshakeWait = 3 * time.Second
+
+	// HandshakeRetryAfter is the Retry-After (seconds) sent with the 503
+	// when the handshake did not finish within HandshakeWait.
+	HandshakeRetryAfter = 10
+)
+
+// awaitHandshake waits up to HandshakeWait for the handshake between
+// username and ownerURI to finish, then returns the owner account as
+// stored by that dereference (nil if it did not finish or is not stored).
+// It holds no locks while waiting, so a mutual dereference between two
+// instances (the reason handshakes are tracked) cannot deadlock on it.
+func (f *Federator) awaitHandshake(ctx context.Context, username string, ownerURI *url.URL) *gtsmodel.Account {
+	deadline := time.Now().Add(HandshakeWait)
+	for f.Handshaking(username, ownerURI) {
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	owner, err := f.db.GetAccountByURI(gtscontext.SetBarebones(ctx), ownerURI.String())
+	if err != nil {
+		if !errors.Is(err, db.ErrNoEntries) {
+			log.Errorf(ctx, "db error getting %s after handshake: %v", ownerURI, err)
+		}
+		return nil
+	}
+	return owner
 }
