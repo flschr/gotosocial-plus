@@ -6,14 +6,12 @@ package bluesky
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	apimodel "code.superseriousbusiness.org/gotosocial/internal/api/model"
-	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
@@ -34,9 +32,12 @@ func EligibleForCrosspost(status *gtsmodel.Status, connection *gtsmodel.BlueskyC
 }
 
 func eligibleForRootCrosspost(status *gtsmodel.Status) bool {
+	return status.InReplyToID == "" && eligibleForPublicCrosspost(status)
+}
+
+func eligibleForPublicCrosspost(status *gtsmodel.Status) bool {
 	return status.Visibility == gtsmodel.VisibilityPublic &&
 		!status.LocalOnly() &&
-		status.InReplyToID == "" &&
 		status.PollID == "" &&
 		len(status.MentionIDs) == 0
 }
@@ -65,34 +66,8 @@ func ShouldQueueNewStatus(status *gtsmodel.Status, connection *gtsmodel.BlueskyC
 		(isReply || eligibleForRootCrosspost(status))
 }
 
-func PublishStatus(ctx context.Context, state *state.State, status *gtsmodel.Status, card *apimodel.Card) error {
-	return publishStatus(ctx, state, status, card, nil)
-}
-
-// PublishReply publishes a local-only reply to an imported Bluesky interaction.
-func PublishReply(ctx context.Context, state *state.State, status *gtsmodel.Status, card *apimodel.Card, interaction *gtsmodel.BlueskyInteraction) error {
-	return publishStatus(ctx, state, status, card, interaction)
-}
-
-func publishStatus(ctx context.Context, state *state.State, status *gtsmodel.Status, card *apimodel.Card, interaction *gtsmodel.BlueskyInteraction) error {
-	connection, err := state.DB.GetBlueskyConnectionByAccountID(ctx, status.AccountID)
-	if err != nil {
-		return err
-	}
-	if interaction != nil && interaction.AccountID != status.AccountID {
-		return fmt.Errorf("Bluesky interaction belongs to a different account")
-	}
-	existingPost, existingErr := state.DB.GetBlueskyPostByStatusID(ctx, status.ID)
-	if existingErr != nil && !errors.Is(existingErr, db.ErrNoEntries) {
-		return existingErr
-	}
-	isReply := interaction != nil
-	if existingPost == nil && !ShouldQueueNewStatus(status, connection, isReply) {
-		return nil
-	}
-	if existingPost != nil && !ShouldUpsertMappedStatus(status, connection, isReply) {
-		return nil
-	}
+// publishStatus is called after ProcessDelivery checks the current policy under the account lock.
+func publishStatus(ctx context.Context, state *state.State, status *gtsmodel.Status, card *apimodel.Card, connection *gtsmodel.BlueskyConnection, existingPost *gtsmodel.BlueskyPost, replyTarget *blueskyReplyTarget) error {
 	rkey, err := recordKeyForStatusID(status.ID)
 	if err != nil {
 		return fmt.Errorf("derive Bluesky record key: %w", err)
@@ -105,18 +80,13 @@ func publishStatus(ctx context.Context, state *state.State, status *gtsmodel.Sta
 	if err != nil {
 		return err
 	}
-	var replyTarget *blueskyReplyTarget
-	if interaction != nil {
-		replyTarget = &blueskyReplyTarget{
-			RootURI: interaction.RootURI, RootCID: interaction.RootCID,
-			ParentURI: interaction.URI, ParentCID: interaction.CID,
-		}
+	if replyTarget != nil {
 		if err := refreshReplyReferences(ctx, client, replyTarget); err != nil {
 			return err
 		}
 	}
 
-	postText, facets := blueskyTextForStatus(status, interaction != nil)
+	postText, facets := blueskyTextForStatus(status, replyTarget != nil)
 	record := map[string]any{
 		"$type":     "app.bsky.feed.post",
 		"text":      postText,

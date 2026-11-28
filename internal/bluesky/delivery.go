@@ -51,8 +51,8 @@ func queueDelivery(ctx context.Context, state *state.State, accountID, statusID,
 }
 
 func ProcessDelivery(ctx context.Context, state *state.State, converter *typeutils.Converter, delivery *gtsmodel.BlueskyDelivery) error {
+	defer lockAccount(delivery.AccountID)()
 	if delivery.Action == deliveryDelete {
-		defer lockAccount(delivery.AccountID)()
 		if err := deleteStatus(ctx, state, delivery.StatusID, false, false); err != nil {
 			return recordDeliveryFailure(ctx, state, delivery, err)
 		}
@@ -61,7 +61,7 @@ func ProcessDelivery(ctx context.Context, state *state.State, converter *typeuti
 	status, err := state.DB.GetStatusByID(ctx, delivery.StatusID)
 	if errors.Is(err, db.ErrNoEntries) {
 		if _, mappingErr := state.DB.GetBlueskyPostByStatusID(ctx, delivery.StatusID); mappingErr == nil {
-			if err := deleteStatus(ctx, state, delivery.StatusID, false, true); err != nil {
+			if err := deleteStatus(ctx, state, delivery.StatusID, false, false); err != nil {
 				return recordDeliveryFailure(ctx, state, delivery, err)
 			}
 			return completeDelivery(ctx, state, delivery)
@@ -71,7 +71,9 @@ func ProcessDelivery(ctx context.Context, state *state.State, converter *typeuti
 	if err != nil {
 		return recordDeliveryFailure(ctx, state, delivery, err)
 	}
-	defer lockAccount(status.AccountID)()
+	if status.AccountID != delivery.AccountID {
+		return recordDeliveryFailure(ctx, state, delivery, fmt.Errorf("Bluesky delivery belongs to a different account"))
+	}
 	if err := state.DB.PopulateStatus(ctx, status); err != nil {
 		return recordDeliveryFailure(ctx, state, delivery, err)
 	}
@@ -96,15 +98,15 @@ func ProcessDelivery(ctx context.Context, state *state.State, converter *typeuti
 		}
 		return completeDelivery(ctx, state, delivery)
 	}
-	replyTarget, replyErr := replyTargetForStatus(ctx, state, status)
-	if replyErr != nil && !errors.Is(replyErr, db.ErrNoEntries) {
-		return recordDeliveryFailure(ctx, state, delivery, replyErr)
-	}
-	isReply := replyErr == nil
 	mapping, mappingErr := state.DB.GetBlueskyPostByStatusID(ctx, status.ID)
 	if mappingErr != nil && !errors.Is(mappingErr, db.ErrNoEntries) {
 		return recordDeliveryFailure(ctx, state, delivery, mappingErr)
 	}
+	replyTarget, err := eligibleReplyTarget(ctx, state, status, mapping)
+	if err != nil {
+		return recordDeliveryFailure(ctx, state, delivery, err)
+	}
+	isReply := replyTarget != nil
 	// Settings may change after any upsert was queued. Re-evaluate both new
 	// posts and existing mappings under the current policy while the account
 	// lock is held, immediately before the first remote write.
@@ -119,11 +121,7 @@ func ProcessDelivery(ctx context.Context, state *state.State, converter *typeuti
 	}
 	apiStatus, err := converter.StatusToAPIStatus(ctx, status, status.Account)
 	if err == nil {
-		if replyTarget != nil {
-			err = PublishReply(ctx, state, status, apiStatus.Card, replyTarget)
-		} else {
-			err = PublishStatus(ctx, state, status, apiStatus.Card)
-		}
+		err = publishStatus(ctx, state, status, apiStatus.Card, connection, mapping, replyTarget)
 	}
 	if err != nil {
 		return recordDeliveryFailure(ctx, state, delivery, err)
@@ -136,34 +134,63 @@ func completeDelivery(ctx context.Context, state *state.State, delivery *gtsmode
 	return err
 }
 
-func replyTargetForStatus(ctx context.Context, state *state.State, status *gtsmodel.Status) (*gtsmodel.BlueskyInteraction, error) {
-	if ownPost, err := state.DB.GetBlueskyPostByStatusID(ctx, status.ID); err == nil && ownPost.ParentURI != "" {
-		return &gtsmodel.BlueskyInteraction{
-			AccountID: ownPost.AccountID, URI: ownPost.ParentURI, CID: ownPost.ParentCID,
-			RootURI: ownPost.RootURI, RootCID: ownPost.RootCID,
-		}, nil
-	} else if err != nil && !errors.Is(err, db.ErrNoEntries) {
-		return nil, err
+// eligibleReplyTarget is shared by queueing, reconciliation and delivery.
+// Only replies to imported interactions can override the public crosspost rules.
+func eligibleReplyTarget(ctx context.Context, state *state.State, status *gtsmodel.Status, mapping *gtsmodel.BlueskyPost) (*blueskyReplyTarget, error) {
+	if status.InReplyToID != "" {
+		interaction, err := state.DB.GetBlueskyInteractionByStatusID(ctx, status.InReplyToID)
+		switch {
+		case err == nil:
+			if interaction.AccountID != status.AccountID {
+				return nil, nil
+			}
+			return &blueskyReplyTarget{
+				ParentURI: interaction.URI, ParentCID: interaction.CID,
+				RootURI: interaction.RootURI, RootCID: interaction.RootCID,
+			}, nil
+		case !errors.Is(err, db.ErrNoEntries):
+			return nil, err
+		}
 	}
-	if status.InReplyToID == "" {
-		return nil, db.ErrNoEntries
+	public := eligibleForPublicCrosspost(status)
+	if mapping != nil && mapping.ParentURI != "" && mapping.AccountID == status.AccountID {
+		useMapping := public
+		if !useMapping && status.Visibility == gtsmodel.VisibilityDirect && status.LocalOnly() &&
+			status.InReplyToID != "" && status.InReplyToAccountID != "" && status.InReplyToAccountID != status.AccountID {
+			// Disconnect removes imported interactions. Their local proxy
+			// statuses were authored by the instance account, and the reply
+			// retains that parent account ID. Self-replies cannot qualify.
+			instance, err := state.DB.GetInstanceAccount(ctx, "")
+			if err != nil && !errors.Is(err, db.ErrNoEntries) {
+				return nil, err
+			}
+			useMapping = instance != nil && instance.ID == status.InReplyToAccountID
+		}
+		if useMapping {
+			return &blueskyReplyTarget{
+				ParentURI: mapping.ParentURI, ParentCID: mapping.ParentCID,
+				RootURI: mapping.RootURI, RootCID: mapping.RootCID,
+			}, nil
+		}
 	}
-	interaction, err := state.DB.GetBlueskyInteractionByStatusID(ctx, status.InReplyToID)
-	if err == nil {
-		return interaction, nil
-	}
-	if !errors.Is(err, db.ErrNoEntries) {
-		return nil, err
+	if !public || status.InReplyToID == "" {
+		return nil, nil
 	}
 	post, err := state.DB.GetBlueskyPostByStatusID(ctx, status.InReplyToID)
+	if errors.Is(err, db.ErrNoEntries) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	if post.AccountID != status.AccountID {
+		return nil, nil
 	}
 	rootURI, rootCID := post.RootURI, post.RootCID
 	if rootURI == "" {
 		rootURI, rootCID = post.URI, post.CID
 	}
-	return &gtsmodel.BlueskyInteraction{AccountID: post.AccountID, URI: post.URI, CID: post.CID, RootURI: rootURI, RootCID: rootCID}, nil
+	return &blueskyReplyTarget{ParentURI: post.URI, ParentCID: post.CID, RootURI: rootURI, RootCID: rootCID}, nil
 }
 
 func EligibleForExistingMapping(status *gtsmodel.Status, isReply bool) bool {
@@ -173,16 +200,16 @@ func EligibleForExistingMapping(status *gtsmodel.Status, isReply bool) bool {
 	if isReply {
 		return true
 	}
-	return status.Visibility == gtsmodel.VisibilityPublic && !status.LocalOnly() &&
-		status.InReplyToID == "" && status.PollID == "" && len(status.MentionIDs) == 0
+	return eligibleForRootCrosspost(status)
 }
 
 func IsReplyTarget(ctx context.Context, state *state.State, status *gtsmodel.Status) (bool, error) {
-	_, err := replyTargetForStatus(ctx, state, status)
-	if errors.Is(err, db.ErrNoEntries) {
-		return false, nil
+	mapping, err := state.DB.GetBlueskyPostByStatusID(ctx, status.ID)
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		return false, err
 	}
-	return err == nil, err
+	target, err := eligibleReplyTarget(ctx, state, status, mapping)
+	return target != nil, err
 }
 
 func recordDeliveryFailure(ctx context.Context, state *state.State, delivery *gtsmodel.BlueskyDelivery, cause error) error {
