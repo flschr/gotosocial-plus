@@ -651,6 +651,18 @@ func (p *fediAPI) UpdatePollVote(ctx context.Context, fMsg *messages.FromFediAPI
 }
 
 func (p *fediAPI) CreateFollowReq(ctx context.Context, fMsg *messages.FromFediAPI) error {
+	// fedibench interop lab, finding 4: a repeated Follow from an
+	// account that already follows us; re-send the Accept only.
+	if follow, ok := fMsg.GTSModel.(*gtsmodel.Follow); ok {
+		if err := p.state.DB.PopulateFollow(ctx, follow); err != nil {
+			return gtserror.Newf("error populating follow: %w", err)
+		}
+		if err := p.federate.AcceptFollow(ctx, follow); err != nil {
+			log.Errorf(ctx, "error re-federating follow accept: %v", err)
+		}
+		return nil
+	}
+
 	followReq, ok := fMsg.GTSModel.(*gtsmodel.FollowRequest)
 	if !ok {
 		return gtserror.Newf("%T not parseable as *gtsmodel.FollowRequest", fMsg.GTSModel)
