@@ -25,6 +25,7 @@ type FollowRequest struct {
 	CreatedAt       time.Time `bun:"type:timestamptz,nullzero,notnull,default:current_timestamp"` // when was item created
 	UpdatedAt       time.Time `bun:"type:timestamptz,nullzero,notnull,default:current_timestamp"` // when was item last updated
 	URI             string    `bun:",notnull,nullzero,unique"`                                    // ActivityPub uri of this follow (request).
+	AlternateURIs   []string  `bun:"alternate_uris,type:jsonb"`                                   // Additional inbound Follow IDs for this request.
 	AccountID       string    `bun:"type:CHAR(26),unique:frsrctarget,notnull,nullzero"`           // Who does this follow request originate from?
 	Account         *Account  `bun:"rel:belongs-to"`                                              // Account corresponding to accountID
 	TargetAccountID string    `bun:"type:CHAR(26),unique:frsrctarget,notnull,nullzero"`           // Who is the target of this follow request?

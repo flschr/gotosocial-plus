@@ -308,11 +308,20 @@ func (n *notificationDB) DeleteNotificationByID(ctx context.Context, id string) 
 }
 
 func (n *notificationDB) DeleteNotifications(ctx context.Context, types []gtsmodel.NotificationType, targetAccountID string, originAccountID string) error {
+	notifIDs, err := deleteNotifications(ctx, n.db, types, targetAccountID, originAccountID)
+	if err != nil {
+		return err
+	}
+	n.state.Caches.DB.Notification.InvalidateIDs("ID", notifIDs)
+	return nil
+}
+
+func deleteNotifications(ctx context.Context, database bun.IDB, types []gtsmodel.NotificationType, targetAccountID string, originAccountID string) ([]string, error) {
 	if targetAccountID == "" && originAccountID == "" {
-		return gtserror.New("one of targetAccountID or originAccountID must be set")
+		return nil, gtserror.New("one of targetAccountID or originAccountID must be set")
 	}
 
-	q := n.db.
+	q := database.
 		NewDelete().
 		Table("notifications")
 
@@ -334,12 +343,10 @@ func (n *notificationDB) DeleteNotifications(ctx context.Context, types []gtsmod
 	// Delete from DB.
 	if _, err := q.
 		Exec(ctx, &notifIDs); err != nil {
-		return err
+		return nil, err
 	}
 
-	// Invalidate all deleted notifications by IDs.
-	n.state.Caches.DB.Notification.InvalidateIDs("ID", notifIDs)
-	return nil
+	return notifIDs, nil
 }
 
 func (n *notificationDB) DeleteNotificationsForStatus(ctx context.Context, statusID string) error {

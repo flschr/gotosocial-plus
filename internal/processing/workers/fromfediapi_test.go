@@ -539,6 +539,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestReject() {
 		URI:             originAccount.URI + "/follows/01FGRYAVAWWPP926J175QGM0WV",
 		Notify:          util.Ptr(false),
 	}
+	followReq.AlternateURIs = []string{followReq.URI + "/repeat"}
 	if err := testStructs.State.DB.Put(ctx, followReq); err != nil {
 		suite.FailNow(err.Error())
 	}
@@ -581,6 +582,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestReject() {
 		if t := raw["type"].(string); t != "Reject" {
 			suite.FailNow("", "expected Reject, got %s", t)
 		}
+		suite.Equal(followReq.AlternateURIs[0], raw["object"].(map[string]any)["id"])
 
 		return true
 	}) {
@@ -706,6 +708,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestUnlocked() {
 		URI:             originAccount.URI + "/follows/01FGRYAVAWWPP926J175QGM0WV",
 		Notify:          util.Ptr(false),
 	}
+	followReq.AlternateURIs = []string{followReq.URI + "/repeat"}
 	if err := testStructs.State.DB.Put(ctx, followReq); err != nil {
 		suite.FailNow(err.Error())
 	}
@@ -748,6 +751,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestUnlocked() {
 		if t := raw["type"].(string); t != "Accept" {
 			suite.FailNow("", "expected Accept, got %s", t)
 		}
+		suite.Equal(followReq.AlternateURIs[0], raw["object"].(map[string]any)["id"])
 
 		return true
 	}) {
@@ -990,6 +994,25 @@ func (suite *FromFediAPITestSuite) TestUndoFollow() {
 	}) {
 		suite.FailNow("timed out waiting for notif to be removed")
 	}
+
+	// A delayed duplicate job must leave a new request's notification alone.
+	replacement := &gtsmodel.FollowRequest{
+		ID:              "01FGRYAVAWWPP926J175QGM0WV",
+		AccountID:       requestingAcct.ID,
+		TargetAccountID: receivingAcct.ID,
+		URI:             follow.URI + "/new-request",
+	}
+	suite.Require().NoError(testStructs.State.DB.PutFollowRequest(ctx, replacement))
+	suite.Require().NoError(testStructs.State.DB.PutNotification(ctx, notif))
+	suite.Require().NoError(testStructs.Processor.Workers().ProcessFromFediAPI(ctx, &messages.FromFediAPI{
+		APObjectType:   ap.ActivityFollow,
+		APActivityType: ap.ActivityUndo,
+		GTSModel:       follow,
+		Receiving:      receivingAcct,
+		Requesting:     requestingAcct,
+	}))
+	_, err = testStructs.State.DB.GetNotificationByID(gtscontext.SetBarebones(ctx), notif.ID)
+	suite.NoError(err)
 }
 
 func (suite *FromFediAPITestSuite) TestUpdateNote() {

@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"code.superseriousbusiness.org/activity/streams/vocab"
 	"code.superseriousbusiness.org/gopkg/log"
@@ -44,10 +45,17 @@ func (f *DB) Undo(ctx context.Context, undo vocab.ActivityStreamsUndo) error {
 	receivingAcct := activityContext.receivingAcct
 
 	for _, object := range ap.ExtractObjects(undo) {
-		// Try to get object as vocab.Type,
-		// else skip handling (likely) IRI.
 		asType := object.GetType()
 		if asType == nil {
+			// An IRI can identify a Follow we already know for this
+			// actor and inbox. Never dereference it for an Undo.
+			iri := object.GetIRI()
+			actor, err := ap.ExtractActorURI(undo)
+			if iri != nil && err == nil && actor.String() == requestingAcct.URI {
+				if err := f.undoFollowURI(ctx, receivingAcct, requestingAcct, iri.String()); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 
@@ -161,18 +169,38 @@ func (f *DB) undoFollow(
 		return gtserror.NewErrorForbidden(errors.New(text), text)
 	}
 
-	// Delete any existing follow with this URI.
-	err = f.state.DB.DeleteFollowByURI(ctx, follow.URI)
+	return f.undoFollowURI(ctx, receivingAcct, requestingAcct, follow.URI)
+}
+
+func (f *DB) undoFollowURI(ctx context.Context, receiving, requesting *gtsmodel.Account, uri string) error {
+	unlock := f.state.LockFollow(requesting.ID, receiving.ID)
+	defer unlock()
+
+	bare := gtscontext.SetBarebones(ctx)
+	follow, err := f.state.DB.GetFollow(bare, requesting.ID, receiving.ID)
 	if err != nil && !errors.Is(err, db.ErrNoEntries) {
-		err := gtserror.Newf("db error deleting follow: %w", err)
-		return err
+		return gtserror.Newf("db error looking up follow: %w", err)
+	}
+	req, err := f.state.DB.GetFollowRequest(bare, requesting.ID, receiving.ID)
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		return gtserror.Newf("db error looking up follow request: %w", err)
 	}
 
-	// Delete any existing follow request with this URI.
-	err = f.state.DB.DeleteFollowRequestByURI(ctx, follow.URI)
-	if err != nil && !errors.Is(err, db.ErrNoEntries) {
-		err := gtserror.Newf("db error deleting follow request: %w", err)
-		return err
+	undoFollow := follow != nil && (follow.URI == uri || slices.Contains(follow.AlternateURIs, uri))
+	undoRequest := req != nil && (req.URI == uri || slices.Contains(req.AlternateURIs, uri))
+	if !undoFollow && !undoRequest {
+		return nil
+	}
+
+	if undoFollow {
+		if err := f.state.DB.DeleteFollowByID(ctx, follow.ID); err != nil && !errors.Is(err, db.ErrNoEntries) {
+			return gtserror.Newf("db error deleting follow: %w", err)
+		}
+	}
+	if undoRequest {
+		if err := f.state.DB.DeleteFollowRequestByID(ctx, req.ID); err != nil && !errors.Is(err, db.ErrNoEntries) {
+			return gtserror.Newf("db error deleting follow request: %w", err)
+		}
 	}
 
 	// Send the deleted follow through to
@@ -180,9 +208,15 @@ func (f *DB) undoFollow(
 	f.state.Workers.Federator.Queue.Push(&messages.FromFediAPI{
 		APObjectType:   ap.ActivityFollow,
 		APActivityType: ap.ActivityUndo,
-		GTSModel:       follow,
-		Receiving:      receivingAcct,
-		Requesting:     requestingAcct,
+		GTSModel: &gtsmodel.Follow{
+			URI:             uri,
+			AccountID:       requesting.ID,
+			Account:         requesting,
+			TargetAccountID: receiving.ID,
+			TargetAccount:   receiving,
+		},
+		Receiving:  receiving,
+		Requesting: requesting,
 	})
 
 	return nil
