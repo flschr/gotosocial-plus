@@ -18,10 +18,23 @@
 package dereferencing
 
 import (
+	"context"
+	"crypto/rsa"
 	"time"
 
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 )
+
+// StoreVerifiedRemoteAccountKey serializes the key write with profile
+// dereferencing of the same actor. The caller must verify the new key first.
+func (d *Dereferencer) StoreVerifiedRemoteAccountKey(ctx context.Context, previous *gtsmodel.Account, keyID string, key *rsa.PublicKey) (*gtsmodel.Account, error) {
+	unlock, err := d.lockDereference(ctx, previous.URI)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return d.state.DB.RotateRemoteAccountKey(ctx, previous, keyID, key)
+}
 
 // verifyAccountKeysOnUpdate verifies that account's public key hasn't changed on update from
 // our existing stored representation, UNLESS the key has been explicitly expired (i.e. key rotation).
