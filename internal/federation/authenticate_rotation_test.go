@@ -6,6 +6,8 @@ package federation_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,14 +21,18 @@ import (
 )
 
 func (suite *FederatingProtocolTestSuite) TestRemoteSigningKeyRotationWithSameID() {
-	suite.checkRemoteSigningKeyRotation(false)
+	suite.checkRemoteSigningKeyRotation(false, false)
 }
 
 func (suite *FederatingProtocolTestSuite) TestRemoteSigningKeyRotationWithNewID() {
-	suite.checkRemoteSigningKeyRotation(true)
+	suite.checkRemoteSigningKeyRotation(true, false)
 }
 
-func (suite *FederatingProtocolTestSuite) checkRemoteSigningKeyRotation(newID bool) {
+func (suite *FederatingProtocolTestSuite) TestExpiredRemoteKeyRefreshRequiresNewSignature() {
+	suite.checkRemoteSigningKeyRotation(false, true)
+}
+
+func (suite *FederatingProtocolTestSuite) checkRemoteSigningKeyRotation(newID, expired bool) {
 	ctx := suite.T().Context()
 	inboxOwner := suite.testAccounts["local_account_1"]
 	signingKey := suite.testAccounts["local_account_2"].PrivateKey
@@ -34,7 +40,10 @@ func (suite *FederatingProtocolTestSuite) checkRemoteSigningKeyRotation(newID bo
 	stored.URI = "https://fossbros-anonymous.io/users/foss_satan"
 	stored.PublicKeyURI = stored.URI + "#main-key"
 	stored.FetchedAt = time.Now()
-	suite.Require().NoError(suite.state.DB.UpdateAccount(ctx, &stored, "uri", "public_key_uri", "fetched_at"))
+	if expired {
+		stored.PublicKeyExpiresAt = time.Now().Add(-time.Hour)
+	}
+	suite.Require().NoError(suite.state.DB.UpdateAccount(ctx, &stored, "uri", "public_key_uri", "fetched_at", "public_key_expires_at"))
 
 	rotated := stored
 	rotated.PublicKey = &signingKey.PublicKey
@@ -66,17 +75,30 @@ func (suite *FederatingProtocolTestSuite) checkRemoteSigningKeyRotation(newID bo
 
 	inbox := testrig.URLMustParse(inboxOwner.InboxURI)
 	activity := suite.testActivities["dm_for_zork"].Activity
-	signature, digest, date := testrig.GetSignatureForActivity(activity, rotated.PublicKeyURI, signingKey, inbox)
-	req := httptest.NewRequest(http.MethodPost, inbox.String(), nil)
-	req.Header.Set("Signature", signature)
-	req.Header.Set("Digest", digest)
-	req.Header.Set("Date", date)
-	verifier, err := httpsig.NewVerifier(req)
-	suite.Require().NoError(err)
-	signed := gtscontext.SetHTTPSignatureVerifier(ctx, verifier)
-	signed = gtscontext.SetHTTPSignature(signed, signature)
-	signed = gtscontext.SetHTTPSignaturePubKeyID(signed, testrig.URLMustParse(verifier.KeyId()))
+	sign := func(key *rsa.PrivateKey) context.Context {
+		signature, digest, date := testrig.GetSignatureForActivity(activity, rotated.PublicKeyURI, key, inbox)
+		req := httptest.NewRequest(http.MethodPost, inbox.String(), nil)
+		req.Header.Set("Signature", signature)
+		req.Header.Set("Digest", digest)
+		req.Header.Set("Date", date)
+		verifier, err := httpsig.NewVerifier(req)
+		suite.Require().NoError(err)
+		signed := gtscontext.SetHTTPSignatureVerifier(ctx, verifier)
+		signed = gtscontext.SetHTTPSignature(signed, signature)
+		return gtscontext.SetHTTPSignaturePubKeyID(signed, testrig.URLMustParse(verifier.KeyId()))
+	}
 
+	if expired {
+		_, err := federator.AuthenticateFederatedRequest(sign(stored.PrivateKey), inboxOwner.Username)
+		suite.Require().Error(err)
+		suite.Equal(http.StatusUnauthorized, err.Code())
+		current, errDB := suite.state.DB.GetAccountByID(ctx, stored.ID)
+		suite.Require().NoError(errDB)
+		suite.True(current.PublicKey.Equal(stored.PublicKey))
+		suite.True(current.PubKeyExpired())
+	}
+
+	signed := sign(signingKey)
 	auth, errWithCode := federator.AuthenticateFederatedRequest(signed, inboxOwner.Username)
 	suite.Require().NoError(errWithCode)
 	suite.Require().NotNil(auth.Owner)
