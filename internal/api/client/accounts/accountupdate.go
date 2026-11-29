@@ -382,7 +382,8 @@ func parseUpdateAccountForm(c *gin.Context) (*apimodel.UpdateCredentialsRequest,
 			form.HideCollections == nil &&
 			form.WebVisibility == nil &&
 			form.WebLayout == nil &&
-			form.WebIncludeBoosts == nil) {
+			form.WebIncludeBoosts == nil &&
+			form.WebBioFirst == nil) {
 		return nil, errors.New("empty form submitted")
 	}
 
