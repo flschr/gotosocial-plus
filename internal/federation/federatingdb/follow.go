@@ -138,6 +138,7 @@ func (f *DB) repeatedFollow(
 	receiving *gtsmodel.Account,
 	requesting *gtsmodel.Account,
 ) (bool, error) {
+	const maxFollowActivityAliases = 64
 	bare := gtscontext.SetBarebones(ctx)
 
 	follow, err := f.state.DB.GetFollow(bare, followreq.AccountID, followreq.TargetAccountID)
@@ -146,6 +147,9 @@ func (f *DB) repeatedFollow(
 	}
 	if follow != nil {
 		if follow.URI != followreq.URI && !slices.Contains(follow.AlternateURIs, followreq.URI) {
+			if len(follow.AlternateURIs) >= maxFollowActivityAliases {
+				return false, gtserror.NewfWithCode(http.StatusTooManyRequests, "too many distinct Follow activity IDs")
+			}
 			follow.AlternateURIs = append(slices.Clone(follow.AlternateURIs), followreq.URI)
 			if err := f.state.DB.UpdateFollow(ctx, follow, "alternate_uris"); err != nil {
 				return false, gtserror.Newf("db error saving alternate follow ID: %w", err)
@@ -175,6 +179,9 @@ func (f *DB) repeatedFollow(
 	}
 
 	if req.URI != followreq.URI && !slices.Contains(req.AlternateURIs, followreq.URI) {
+		if len(req.AlternateURIs) >= maxFollowActivityAliases {
+			return false, gtserror.NewfWithCode(http.StatusTooManyRequests, "too many distinct Follow activity IDs")
+		}
 		req.AlternateURIs = append(slices.Clone(req.AlternateURIs), followreq.URI)
 		if err := f.state.DB.UpdateFollowRequest(ctx, req, "alternate_uris"); err != nil {
 			return false, gtserror.Newf("db error saving alternate follow request ID: %w", err)

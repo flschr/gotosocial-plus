@@ -91,6 +91,7 @@ func (suite *FollowTestSuite) TestRepeatedFollowWhilePending() {
 	suite.Require().NoError(suite.federatingDB.Undo(ctx, suite.undoFollow(requesting, suite.asFollow(first, requesting, receiving), true)))
 	_, err = suite.db.GetFollowRequest(ctx, requesting.ID, receiving.ID)
 	suite.ErrorIs(err, db.ErrNoEntries)
+	suite.requireFollowUndoQueued()
 }
 
 func (suite *FollowTestSuite) TestRepeatedFollowWhenFollowing() {
@@ -128,6 +129,7 @@ func (suite *FollowTestSuite) TestRepeatedFollowWhenFollowing() {
 	suite.Require().NoError(suite.federatingDB.Undo(ctx, suite.undoFollow(requesting, suite.asFollow(again, requesting, receiving), false)))
 	_, err = suite.db.GetFollow(ctx, requesting.ID, receiving.ID)
 	suite.ErrorIs(err, db.ErrNoEntries)
+	suite.requireFollowUndoQueued()
 }
 
 func (suite *FollowTestSuite) TestFollowAliasesSurviveApprovalButNotANewRequest() {
@@ -139,6 +141,9 @@ func (suite *FollowTestSuite) TestFollowAliasesSurviveApprovalButNotANewRequest(
 	third := suite.asFollow(requesting.URI+"/follows/third", requesting, receiving)
 
 	suite.Require().NoError(suite.federatingDB.Follow(ctx, first))
+	msg, ok := suite.getFederatorMsg(time.Second)
+	suite.Require().True(ok)
+	suite.IsType(&gtsmodel.FollowRequest{}, msg.GTSModel)
 	suite.Require().NoError(suite.federatingDB.Follow(ctx, second))
 	suite.Require().NoError(suite.federatingDB.Follow(ctx, first)) // Out-of-order retry.
 	follow, err := suite.db.AcceptFollowRequest(ctx, requesting.ID, receiving.ID)
@@ -149,12 +154,22 @@ func (suite *FollowTestSuite) TestFollowAliasesSurviveApprovalButNotANewRequest(
 	suite.Require().NoError(suite.federatingDB.Undo(ctx, undo))
 	_, err = suite.db.GetFollow(ctx, requesting.ID, receiving.ID)
 	suite.ErrorIs(err, db.ErrNoEntries)
+	suite.requireFollowUndoQueued()
 
 	suite.Require().NoError(suite.federatingDB.Follow(ctx, third))
+	msg, ok = suite.getFederatorMsg(time.Second)
+	suite.Require().True(ok)
+	suite.IsType(&gtsmodel.FollowRequest{}, msg.GTSModel)
 	suite.Require().NoError(suite.federatingDB.Undo(ctx, undo))
 	req, err := suite.db.GetFollowRequest(ctx, requesting.ID, receiving.ID)
 	suite.Require().NoError(err)
 	suite.Equal(ap.GetJSONLDId(third).String(), req.URI)
+}
+
+func (suite *FollowTestSuite) requireFollowUndoQueued() {
+	msg, ok := suite.getFederatorMsg(time.Second)
+	suite.Require().True(ok)
+	suite.Equal(ap.ActivityUndo, msg.APActivityType)
 }
 
 func TestFollowTestSuite(t *testing.T) {
