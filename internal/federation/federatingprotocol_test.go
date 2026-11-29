@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"code.superseriousbusiness.org/gotosocial/internal/ap"
 	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
@@ -264,6 +265,18 @@ func (suite *FederatingProtocolTestSuite) TestAuthenticatePostInbox() {
 	suite.True(authed)
 	suite.Equal([]byte{}, resp)
 	suite.Equal(http.StatusOK, code)
+}
+
+func (suite *FederatingProtocolTestSuite) TestReplacedActorCanNoLongerAuthenticate() {
+	ctx := suite.T().Context()
+	actor := *suite.testAccounts["remote_account_1"]
+	actor.HandleReplacedAt = time.Now()
+	suite.Require().NoError(suite.state.DB.UpdateAccount(ctx, &actor, "handle_replaced_at"))
+	_, authenticated, _, status := suite.authenticatePostInbox(
+		ctx, suite.testAccounts["local_account_1"], suite.testActivities["dm_for_zork"],
+	)
+	suite.False(authenticated)
+	suite.Equal(http.StatusUnauthorized, status)
 }
 
 func (suite *FederatingProtocolTestSuite) TestAuthenticatePostInboxKeyExpired() {

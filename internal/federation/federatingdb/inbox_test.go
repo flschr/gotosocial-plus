@@ -108,7 +108,6 @@ func (suite *InboxTestSuite) TestReplacedActorHasNoDeliveryInbox() {
 	inboxes, err = suite.federatingDB.InboxesForIRI(ctx, testrig.URLMustParse(local.FollowersURI))
 	suite.Require().NoError(err)
 	suite.Len(inboxes, 2, "the stored retired follow no longer participates in fan-out")
-	suite.Require().NoError(suite.db.UpdateAccount(ctx, &retired, "handle_replaced_at"))
 	_, err = suite.db.GetFollow(ctx, retired.ID, local.ID)
 	suite.NoError(err, "the historical relationship is preserved")
 }
