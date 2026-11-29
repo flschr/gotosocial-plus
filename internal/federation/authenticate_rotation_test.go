@@ -105,15 +105,16 @@ func (suite *FederatingProtocolTestSuite) checkRemoteSigningKeyRotation(newID, e
 	suite.Equal(stored.ID, auth.Owner.ID)
 	suite.Equal(stored.URI, auth.Owner.URI)
 	suite.True(auth.Owner.PublicKey.Equal(rotated.PublicKey))
-	current, err := suite.state.DB.GetAccountByID(ctx, stored.ID)
-	suite.Require().NoError(err)
-	suite.True(current.PublicKey.Equal(rotated.PublicKey))
-	suite.Equal(rotated.PublicKeyURI, current.PublicKeyURI)
-	suite.Equal(stored.Username, current.Username)
 	suite.Positive(fetches)
 
 	fetches = 0
 	_, errWithCode = federator.AuthenticateFederatedRequest(signed, inboxOwner.Username)
 	suite.Require().NoError(errWithCode)
-	suite.Zero(fetches, "the rotated key is cached for later requests")
+	suite.Zero(fetches, "the rotated key is available without another origin request")
+
+	current, err := suite.state.DB.GetAccountByID(ctx, stored.ID)
+	suite.Require().NoError(err)
+	suite.True(current.PublicKey.Equal(rotated.PublicKey))
+	suite.Equal(rotated.PublicKeyURI, current.PublicKeyURI)
+	suite.Equal(stored.Username, current.Username)
 }
