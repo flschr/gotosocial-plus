@@ -226,55 +226,98 @@ func (r *relationshipDB) AcceptFollowRequest(ctx context.Context, sourceAccountI
 		return nil, err
 	}
 
-	// Create a new follow to 'replace'
-	// the original follow request with.
-	follow := &gtsmodel.Follow{
-		ID:              followReq.ID,
-		AccountID:       sourceAccountID,
-		Account:         followReq.Account,
-		TargetAccountID: targetAccountID,
-		TargetAccount:   followReq.TargetAccount,
-		URI:             followReq.URI,
-		AlternateURIs:   followReq.AlternateURIs,
-		ShowReblogs:     followReq.ShowReblogs,
-		Notify:          followReq.Notify,
-	}
+	var follow gtsmodel.Follow
+	var notificationIDs []string
+	if err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Take the pending row, including the latest activity aliases.
+		// A failed promotion rolls this deletion back together with counts.
+		var pending gtsmodel.FollowRequest
+		if _, err := tx.NewDelete().Model(&pending).Where("id = ?", followReq.ID).
+			Returning("*").Exec(ctx); err != nil {
+			return err
+		}
+		if pending.ID == "" {
+			return db.ErrNoEntries
+		}
+		if err := decrementAccountStats(ctx, tx, "follow_requests_count", targetAccountID); err != nil {
+			return err
+		}
 
-	// Insert the new follow modelled after request into database.
-	if err := r.insertFollow(ctx, follow, func(tx bun.Tx) error {
-		_, err := tx.NewInsert().
-			Model(follow).
-			On("CONFLICT (?,?) DO UPDATE", bun.Ident("account_id"), bun.Ident("target_account_id")).
-			Set("uri = EXCLUDED.uri").
-			Set("alternate_uris = EXCLUDED.alternate_uris").
+		follow = gtsmodel.Follow{
+			ID: pending.ID, AccountID: sourceAccountID, TargetAccountID: targetAccountID,
+			URI: pending.URI, AlternateURIs: pending.AlternateURIs,
+			ShowReblogs: pending.ShowReblogs, Notify: pending.Notify,
+		}
+		result, err := tx.NewInsert().Model(&follow).
+			On("CONFLICT (?,?) DO NOTHING", bun.Ident("account_id"), bun.Ident("target_account_id")).
 			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted > 0 {
+			if err := incrementAccountStats(ctx, tx, "following_count", sourceAccountID); err != nil {
+				return err
+			}
+			if err := incrementAccountStats(ctx, tx, "followers_count", targetAccountID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.NewUpdate().Model(&follow).Column("uri", "alternate_uris").
+				Where("account_id = ? AND target_account_id = ?", sourceAccountID, targetAccountID).
+				Returning("*").Exec(ctx); err != nil {
+				return err
+			}
+		}
+		notificationIDs, err = deleteNotifications(ctx, tx, []gtsmodel.NotificationType{
+			gtsmodel.NotificationFollowRequest,
+		}, targetAccountID, sourceAccountID)
 		return err
 	}); err != nil {
 		return nil, err
 	}
 
-	// Delete the follow request now that it's accepted and not needed.
-	if err := r.DeleteFollowRequestByID(ctx, followReq.ID); err != nil {
-		return nil, err
-	}
-
-	// Delete original follow request notification
-	if err := r.state.DB.DeleteNotifications(ctx, []gtsmodel.NotificationType{
-		gtsmodel.NotificationFollowRequest,
-	}, targetAccountID, sourceAccountID); err != nil {
-		return nil, err
-	}
-
-	return follow, nil
+	r.state.Caches.DB.Follow.Invalidate("ID", follow.ID)
+	r.state.Caches.OnInvalidateFollow(&follow)
+	r.state.Caches.DB.FollowRequest.Invalidate("ID", followReq.ID)
+	r.state.Caches.OnInvalidateFollowRequest(followReq)
+	r.state.Caches.DB.Notification.InvalidateIDs("ID", notificationIDs)
+	follow.Account, follow.TargetAccount = followReq.Account, followReq.TargetAccount
+	return &follow, nil
 }
 
 func (r *relationshipDB) RejectFollowRequest(ctx context.Context, sourceAccountID string, targetAccountID string) error {
-	if err := r.DeleteFollowRequest(ctx, sourceAccountID, targetAccountID); err != nil {
+	var pending gtsmodel.FollowRequest
+	var notificationIDs []string
+	if err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.NewDelete().Model(&pending).
+			Where("account_id = ? AND target_account_id = ?", sourceAccountID, targetAccountID).
+			Returning("id", "account_id", "target_account_id").Exec(ctx); err != nil &&
+			!errors.Is(err, db.ErrNoEntries) {
+			return err
+		}
+		if pending.ID != "" {
+			if err := decrementAccountStats(ctx, tx, "follow_requests_count", targetAccountID); err != nil {
+				return err
+			}
+		}
+		var err error
+		notificationIDs, err = deleteNotifications(ctx, tx, []gtsmodel.NotificationType{
+			gtsmodel.NotificationFollowRequest,
+		}, targetAccountID, sourceAccountID)
+		return err
+	}); err != nil {
 		return err
 	}
-	return r.state.DB.DeleteNotifications(ctx, []gtsmodel.NotificationType{
-		gtsmodel.NotificationFollowRequest,
-	}, targetAccountID, sourceAccountID)
+	if pending.ID != "" {
+		r.state.Caches.DB.FollowRequest.Invalidate("ID", pending.ID)
+		r.state.Caches.OnInvalidateFollowRequest(&pending)
+	}
+	r.state.Caches.DB.Notification.InvalidateIDs("ID", notificationIDs)
+	return nil
 }
 
 func (r *relationshipDB) DeleteFollowRequest(

@@ -735,6 +735,27 @@ func (suite *RelationshipTestSuite) TestAcceptFollowRequestFollowAlreadyExists()
 	// uri should be equal to value of new/overlapping follow request
 	suite.NotEqual(followRequest.URI, existingFollow.URI)
 	suite.Equal(followRequest.URI, follow.URI)
+	suite.Equal(existingFollow.ID, follow.ID)
+}
+
+func (suite *RelationshipTestSuite) TestAcceptFollowRequestRollsBackOnFollowConflict() {
+	ctx := suite.T().Context()
+	origin := suite.testAccounts["admin_account"]
+	target := suite.testAccounts["local_account_2"]
+	conflicting := suite.testFollows["local_account_1_admin_account"]
+	request := &gtsmodel.FollowRequest{
+		ID: "01GEF753FWHCHRDWR0QEHBXM8W", URI: conflicting.URI, AccountID: origin.ID, TargetAccountID: target.ID,
+		AlternateURIs: []string{conflicting.URI + "/repeat"},
+	}
+	suite.Require().NoError(suite.db.PutFollowRequest(ctx, request))
+	_, err := suite.db.AcceptFollowRequest(ctx, origin.ID, target.ID)
+	suite.Require().Error(err)
+	remaining, err := suite.db.GetFollowRequest(ctx, origin.ID, target.ID)
+	suite.Require().NoError(err)
+	suite.Equal(request.ID, remaining.ID)
+	suite.Equal(request.AlternateURIs, remaining.AlternateURIs)
+	_, err = suite.db.GetFollow(ctx, origin.ID, target.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
 }
 
 func (suite *RelationshipTestSuite) TestRejectFollowRequestOK() {
