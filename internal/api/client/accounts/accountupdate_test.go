@@ -395,6 +395,28 @@ func (suite *AccountUpdateTestSuite) TestUpdateAccountIndexableFormData() {
 	suite.False(*dbZork.Indexable)
 }
 
+func (suite *AccountUpdateTestSuite) TestUpdateAccountWebBioFirstOnlyFormData() {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "true", want: true},
+		{value: "false", want: false},
+	} {
+		suite.Run(tc.value, func() {
+			data := map[string][]string{
+				"web_bio_first": {tc.value},
+			}
+			account, err := suite.updateAccountFromFormData(data, http.StatusOK, "")
+			suite.Require().NoError(err)
+
+			settings, err := suite.db.GetAccountSettings(suite.T().Context(), account.ID)
+			suite.Require().NoError(err)
+			suite.Equal(tc.want, settings.WebBioFirst)
+		})
+	}
+}
+
 func (suite *AccountUpdateTestSuite) TestUpdateAccountIndexableJSON() {
 	data := `
 {
