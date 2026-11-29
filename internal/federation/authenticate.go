@@ -174,8 +174,9 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 	}
 
 	// Attempt to verify auth with both fetched and cached keys.
-	verified := verifyAuth(&l, verifier, pubKeyAuth.CachedPubKey) ||
-		verifyAuth(&l, verifier, pubKeyAuth.FetchedPubKey)
+	refreshingExpired := pubKeyAuth.Owner != nil && pubKeyAuth.FetchedPubKey != nil
+	verified := verifyAuth(&l, verifier, pubKeyAuth.FetchedPubKey) ||
+		(!refreshingExpired && verifyAuth(&l, verifier, pubKeyAuth.CachedPubKey))
 	if !verified && !isLocal && pubKeyAuth.Owner != nil && pubKeyAuth.FetchedPubKey == nil {
 		if owner := f.recoverRemoteKey(ctx, requestedUser, pubKeyAuth.Owner, pubKeyID, verifier, &l); owner != nil {
 			pubKeyAuth.Owner = owner
@@ -187,6 +188,13 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 		const format = "authentication NOT PASSED for public key %s; tried algorithms %+v; signature value was '%s'"
 		text := fmt.Sprintf(format, pubKeyIDStr, signingAlgorithms, signature)
 		return nil, gtserror.NewErrorUnauthorized(errors.New(text), text)
+	}
+	if refreshingExpired {
+		updated, err := f.StoreVerifiedRemoteAccountKey(ctx, pubKeyAuth.Owner, pubKeyIDStr, pubKeyAuth.FetchedPubKey)
+		if err != nil {
+			return nil, gtserror.NewErrorUnauthorized(gtserror.Newf("could not update expired public key: %w", err))
+		}
+		pubKeyAuth.Owner = updated
 	}
 
 	if pubKeyAuth.Owner == nil {
@@ -441,31 +449,13 @@ func (f *Federator) derefPubKey(
 		}, nil
 	}
 
-	// Add newly-fetched key to response.
-	pubKeyAuth.FetchedPubKey = pubKey
-
-	// If key was expired, that means we already
-	// had an owner stored for it locally. Since
-	// we now successfully refreshed the pub key,
-	// we should update the account to reflect that.
-	owner := pubKeyAuth.Owner
-	owner.PublicKey = pubKeyAuth.FetchedPubKey
-	owner.PublicKeyExpiresAt = time.Time{}
-	if err := f.db.UpdateAccount(
-		ctx,
-		owner,
-		"public_key",
-		"public_key_expires_at",
-	); err != nil {
-		err := gtserror.Newf("db error updating account with refreshed public key (%s): %w", pubKeyIDStr, err)
-		return nil, gtserror.NewErrorInternalError(err)
+	if pubKeyOwner.String() != pubKeyAuth.Owner.URI {
+		return nil, gtserror.NewErrorUnauthorized(gtserror.New("refetched key owner does not match the stored actor"))
 	}
 
-	l.Info("obtained new public key to replace expired; attempting auth with old / new")
-
-	// Return both new and cached (now
-	// expired) keys, authentication
-	// will be attempted with both.
+	// The authentication caller verifies the replacement signature before
+	// updating the same actor's stored key.
+	pubKeyAuth.FetchedPubKey = pubKey
 	return pubKeyAuth, nil
 }
 
@@ -623,6 +613,7 @@ func parsePubKeyBytes(
 
 	var (
 		pubKey   *rsa.PublicKey
+		keyID    *url.URL
 		ownerURI *url.URL
 	)
 
@@ -636,7 +627,7 @@ func parsePubKeyBytes(
 			)
 		}
 
-		pubKey, _, ownerURI, err = ap.ExtractPubKeyFromActor(wpk)
+		pubKey, keyID, ownerURI, err = ap.ExtractPubKeyFromActor(wpk)
 		if err != nil {
 			return nil, nil, gtserror.Newf(
 				"error extracting public key from %T at %s: %w",
@@ -645,7 +636,7 @@ func parsePubKeyBytes(
 		}
 	} else if pk, err := typepublickey.DeserializePublicKey(m, nil); err == nil {
 		// Bare PublicKey.
-		pubKey, _, ownerURI, err = ap.ExtractPubKeyFromKey(pk)
+		pubKey, keyID, ownerURI, err = ap.ExtractPubKeyFromKey(pk)
 		if err != nil {
 			return nil, nil, gtserror.Newf(
 				"error extracting public key at %s: %w",
@@ -659,6 +650,9 @@ func parsePubKeyBytes(
 		)
 	}
 
+	if keyID.String() != pubKeyID.String() {
+		return nil, nil, gtserror.New("declared public key ID does not match the requested key")
+	}
 	return pubKey, ownerURI, nil
 }
 
