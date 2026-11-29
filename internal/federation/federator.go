@@ -44,6 +44,7 @@ type Federator struct {
 	transport    transport.Controller
 	mediaManager *media.Manager
 	actor        pub.FederatingActor
+	keyRotations keyRotationGate
 	dereferencing.Dereferencer
 
 	// store result of FederatingCallbacks() ahead

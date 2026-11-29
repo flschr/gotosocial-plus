@@ -174,9 +174,16 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 	}
 
 	// Attempt to verify auth with both fetched and cached keys.
-	if !verifyAuth(&l, verifier, pubKeyAuth.CachedPubKey) &&
-		!verifyAuth(&l, verifier, pubKeyAuth.FetchedPubKey) {
-
+	verified := verifyAuth(&l, verifier, pubKeyAuth.CachedPubKey) ||
+		verifyAuth(&l, verifier, pubKeyAuth.FetchedPubKey)
+	if !verified && !isLocal && pubKeyAuth.Owner != nil && pubKeyAuth.FetchedPubKey == nil {
+		if owner := f.recoverRemoteKey(ctx, requestedUser, pubKeyAuth.Owner, pubKeyID, verifier, &l); owner != nil {
+			pubKeyAuth.Owner = owner
+			pubKeyAuth.FetchedPubKey = owner.PublicKey
+			verified = true
+		}
+	}
+	if !verified {
 		const format = "authentication NOT PASSED for public key %s; tried algorithms %+v; signature value was '%s'"
 		text := fmt.Sprintf(format, pubKeyIDStr, signingAlgorithms, signature)
 		return nil, gtserror.NewErrorUnauthorized(errors.New(text), text)
@@ -218,7 +225,17 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 		// Catch a possible (but very rare) race condition where
 		// we've fetched a key, then fetched the Actor who owns the
 		// key, but the Key of the Actor has changed in the meantime.
-		if !pubKeyAuth.Owner.PublicKey.Equal(pubKeyAuth.FetchedPubKey) {
+		if pubKeyAuth.Owner.URI != pubKeyAuth.OwnerURI.String() {
+			err := gtserror.New("fetched actor does not match the claimed public key owner")
+			return nil, gtserror.NewErrorUnauthorized(err)
+		}
+		if !pubKeyAuth.Owner.PublicKey.Equal(pubKeyAuth.FetchedPubKey) ||
+			pubKeyAuth.Owner.PublicKeyURI != pubKeyIDStr {
+			if owner := f.recoverRemoteKey(ctx, requestedUser, pubKeyAuth.Owner, pubKeyID, verifier, &l); owner != nil {
+				pubKeyAuth.Owner = owner
+				pubKeyAuth.FetchedPubKey = owner.PublicKey
+				return pubKeyAuth, nil
+			}
 			err := gtserror.Newf(
 				"key mismatch: fetched key %s does not match pubkey of fetched Actor %s",
 				pubKeyID, pubKeyAuth.Owner.URI,

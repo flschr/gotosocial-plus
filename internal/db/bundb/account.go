@@ -19,6 +19,7 @@ package bundb
 
 import (
 	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -810,6 +811,46 @@ func (a *accountDB) UpdateAccount(ctx context.Context, account *gtsmodel.Account
 			return err
 		})
 	})
+}
+
+func (a *accountDB) RotateRemoteAccountKey(ctx context.Context, previous *gtsmodel.Account, keyID string, key *rsa.PublicKey) (*gtsmodel.Account, error) {
+	var current gtsmodel.Account
+	if err := a.db.NewSelect().Model(&current).Where("id = ?", previous.ID).Scan(ctx); err != nil {
+		return nil, err
+	}
+	if current.IsLocal() || current.IsSuspended() ||
+		current.URI != previous.URI ||
+		current.PublicKeyURI != previous.PublicKeyURI ||
+		!current.PublicKey.Equal(previous.PublicKey) ||
+		!current.PublicKeyExpiresAt.Equal(previous.PublicKeyExpiresAt) {
+		return nil, db.ErrNoEntries
+	}
+
+	updatedAt := current.UpdatedAt
+	current.PublicKey = key
+	current.PublicKeyURI = keyID
+	current.PublicKeyExpiresAt = time.Time{}
+	current.UpdatedAt = time.Now()
+	result, err := a.db.NewUpdate().Model(&current).
+		Column("public_key", "public_key_uri", "public_key_expires_at", "updated_at").
+		Where("id = ?", current.ID).
+		Where("uri = ?", current.URI).
+		Where("public_key_uri = ?", previous.PublicKeyURI).
+		Where("updated_at = ?", updatedAt).
+		Exec(ctx)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if changed != 1 {
+		return nil, db.ErrNoEntries
+	}
+
+	a.state.Caches.DB.Account.Invalidate("ID", current.ID)
+	return &current, nil
 }
 
 func (a *accountDB) DeleteAccount(ctx context.Context, id string) error {

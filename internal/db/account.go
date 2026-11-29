@@ -19,6 +19,7 @@ package db
 
 import (
 	"context"
+	"crypto/rsa"
 	"net/netip"
 
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
@@ -87,6 +88,10 @@ type Account interface {
 
 	// UpdateAccount updates one account by ID.
 	UpdateAccount(ctx context.Context, account *gtsmodel.Account, columns ...string) error
+
+	// RotateRemoteAccountKey swaps only the key of the same stored remote actor.
+	// An intervening account update returns ErrNoEntries.
+	RotateRemoteAccountKey(ctx context.Context, previous *gtsmodel.Account, keyID string, key *rsa.PublicKey) (*gtsmodel.Account, error)
 
 	// DeleteAccount deletes one account from the database by its ID.
 	// DO NOT USE THIS WHEN SUSPENDING ACCOUNTS! In that case you should mark the

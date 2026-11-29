@@ -1,0 +1,97 @@
+// GoToSocial
+// Copyright (C) GoToSocial Authors admin@gotosocial.org
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package federation_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"code.superseriousbusiness.org/gotosocial/internal/ap"
+	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
+	"code.superseriousbusiness.org/gotosocial/testrig"
+	"code.superseriousbusiness.org/httpsig"
+)
+
+func (suite *FederatingProtocolTestSuite) TestRemoteSigningKeyRotationWithSameID() {
+	suite.checkRemoteSigningKeyRotation(false)
+}
+
+func (suite *FederatingProtocolTestSuite) TestRemoteSigningKeyRotationWithNewID() {
+	suite.checkRemoteSigningKeyRotation(true)
+}
+
+func (suite *FederatingProtocolTestSuite) checkRemoteSigningKeyRotation(newID bool) {
+	ctx := suite.T().Context()
+	inboxOwner := suite.testAccounts["local_account_1"]
+	signingKey := suite.testAccounts["local_account_2"].PrivateKey
+	stored := *suite.testAccounts["remote_account_1"]
+	stored.URI = "https://fossbros-anonymous.io/users/foss_satan"
+	stored.PublicKeyURI = stored.URI + "#main-key"
+	stored.FetchedAt = time.Now()
+	suite.Require().NoError(suite.state.DB.UpdateAccount(ctx, &stored, "uri", "public_key_uri", "fetched_at"))
+
+	rotated := stored
+	rotated.PublicKey = &signingKey.PublicKey
+	if newID {
+		rotated.PublicKeyURI = stored.URI + "#new-key"
+	}
+	actor, err := suite.typeconverter.AccountToAS(ctx, &rotated)
+	suite.Require().NoError(err)
+	document, err := ap.Serialize(actor)
+	suite.Require().NoError(err)
+	data, err := json.Marshal(document)
+	suite.Require().NoError(err)
+
+	fetches := 0
+	client := testrig.NewMockHTTPClient(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != rotated.URI && req.URL.String() != rotated.PublicKeyURI {
+			return suite.httpClient.Do(req)
+		}
+		fetches++
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/activity+json"}},
+			Body:       io.NopCloser(bytes.NewReader(data)),
+			Request:    req,
+		}, nil
+	}, "../../testrig/media")
+	controller := testrig.NewTestTransportController(&suite.state, client)
+	federator := testrig.NewTestFederator(&suite.state, controller, testrig.NewTestMediaManager(&suite.state))
+
+	inbox := testrig.URLMustParse(inboxOwner.InboxURI)
+	activity := suite.testActivities["dm_for_zork"].Activity
+	signature, digest, date := testrig.GetSignatureForActivity(activity, rotated.PublicKeyURI, signingKey, inbox)
+	req := httptest.NewRequest(http.MethodPost, inbox.String(), nil)
+	req.Header.Set("Signature", signature)
+	req.Header.Set("Digest", digest)
+	req.Header.Set("Date", date)
+	verifier, err := httpsig.NewVerifier(req)
+	suite.Require().NoError(err)
+	signed := gtscontext.SetHTTPSignatureVerifier(ctx, verifier)
+	signed = gtscontext.SetHTTPSignature(signed, signature)
+	signed = gtscontext.SetHTTPSignaturePubKeyID(signed, testrig.URLMustParse(verifier.KeyId()))
+
+	auth, errWithCode := federator.AuthenticateFederatedRequest(signed, inboxOwner.Username)
+	suite.Require().NoError(errWithCode)
+	suite.Require().NotNil(auth.Owner)
+	suite.Equal(stored.ID, auth.Owner.ID)
+	suite.Equal(stored.URI, auth.Owner.URI)
+	suite.True(auth.Owner.PublicKey.Equal(rotated.PublicKey))
+	current, err := suite.state.DB.GetAccountByID(ctx, stored.ID)
+	suite.Require().NoError(err)
+	suite.True(current.PublicKey.Equal(rotated.PublicKey))
+	suite.Equal(rotated.PublicKeyURI, current.PublicKeyURI)
+	suite.Equal(stored.Username, current.Username)
+	suite.Positive(fetches)
+
+	fetches = 0
+	_, errWithCode = federator.AuthenticateFederatedRequest(signed, inboxOwner.Username)
+	suite.Require().NoError(errWithCode)
+	suite.Zero(fetches, "the rotated key is cached for later requests")
+}
