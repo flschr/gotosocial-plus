@@ -59,7 +59,7 @@ func (f *Federator) recoverRemoteKey(
 		return nil
 	}
 	defer response.Body.Close()
-	if response.Request == nil || response.Request.URL.String() != previous.URI {
+	if response.Request == nil || response.Request.URL == nil || response.Request.URL.String() != previous.URI {
 		return nil
 	}
 	actor, err := ap.ResolveAccountable(ctx, response.Body)
@@ -76,7 +76,7 @@ func (f *Federator) recoverRemoteKey(
 		return nil
 	}
 
-	updated, err := f.db.RotateRemoteAccountKey(ctx, previous, keyID.String(), key)
+	updated, err := f.StoreVerifiedRemoteAccountKey(ctx, previous, keyID.String(), key)
 	if err != nil {
 		l.Debugf("could not store verified remote signing key: %v", err)
 		return nil
