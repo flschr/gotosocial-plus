@@ -136,6 +136,7 @@ jobs:
             ./internal/api/client/instance \
             ./internal/api/util \
             ./internal/bluesky \
+            ./internal/cache/timeline \
             ./internal/cleaner \
             ./internal/config \
             ./internal/db/bundb \
