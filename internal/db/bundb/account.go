@@ -750,20 +750,61 @@ func (a *accountDB) PutAccount(ctx context.Context, account *gtsmodel.Account) e
 		// as the cache does not attempt a mutex lock until AFTER hook.
 		//
 		return a.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-			// create links between this account and any emojis it uses
-			for _, i := range account.EmojiIDs {
-				if _, err := tx.NewInsert().Model(&gtsmodel.AccountToEmoji{
-					AccountID: account.ID,
-					EmojiID:   i,
-				}).Exec(ctx); err != nil {
-					return err
-				}
-			}
-
-			// insert the account
-			_, err := tx.NewInsert().Model(account).Exec(ctx)
-			return err
+			return insertAccount(ctx, tx, account)
 		})
+	})
+}
+
+func insertAccount(ctx context.Context, tx bun.Tx, account *gtsmodel.Account) error {
+	for _, emojiID := range account.EmojiIDs {
+		if _, err := tx.NewInsert().Model(&gtsmodel.AccountToEmoji{
+			AccountID: account.ID,
+			EmojiID:   emojiID,
+		}).Exec(ctx); err != nil {
+			return err
+		}
+	}
+	_, err := tx.NewInsert().Model(account).Exec(ctx)
+	return err
+}
+
+func (a *accountDB) ReplaceRemoteAccountHandle(ctx context.Context, previous, replacement *gtsmodel.Account) error {
+	if previous.IsLocal() || previous.IsSuspended() || previous.URI == replacement.URI ||
+		previous.ID == replacement.ID || previous.Domain != replacement.Domain ||
+		!strings.EqualFold(previous.Username, replacement.Username) {
+		return gtserror.New("invalid remote account handle replacement")
+	}
+
+	return a.state.Caches.DB.Account.Store(replacement, func() error {
+		err := a.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			now := time.Now()
+			archivedUsername := "_replaced_" + strings.ToLower(previous.ID)
+			result, err := tx.NewUpdate().Model((*gtsmodel.Account)(nil)).
+				Set("username = ?", archivedUsername).
+				Set("handle_replaced_at = ?", now).
+				Set("updated_at = ?", now).
+				Where("id = ?", previous.ID).
+				Where("uri = ?", previous.URI).
+				Where("username = ?", previous.Username).
+				Where("domain = ?", previous.Domain).
+				Where("handle_replaced_at IS NULL AND suspended_at IS NULL").
+				Exec(ctx)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return db.ErrAlreadyExists
+			}
+			return insertAccount(ctx, tx, replacement)
+		})
+		if err == nil {
+			a.state.Caches.DB.Account.Invalidate("ID", previous.ID)
+		}
+		return err
 	})
 }
 

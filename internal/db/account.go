@@ -85,6 +85,9 @@ type Account interface {
 	// PutAccount puts one account in the database.
 	PutAccount(ctx context.Context, account *gtsmodel.Account) error
 
+	// ReplaceRemoteAccountHandle transfers a confirmed handle to a new actor atomically.
+	ReplaceRemoteAccountHandle(ctx context.Context, previous, replacement *gtsmodel.Account) error
+
 	// UpdateAccount updates one account by ID.
 	UpdateAccount(ctx context.Context, account *gtsmodel.Account, columns ...string) error
 

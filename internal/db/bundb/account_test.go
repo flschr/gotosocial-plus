@@ -33,6 +33,7 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
+	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/paging"
 	"code.superseriousbusiness.org/gotosocial/internal/util"
 	"github.com/stretchr/testify/suite"
@@ -40,6 +41,23 @@ import (
 
 type AccountTestSuite struct {
 	BunDBStandardTestSuite
+}
+
+func (suite *AccountTestSuite) TestRemoteHandleReplacementRollsBackOnInsertFailure() {
+	ctx := suite.T().Context()
+	original := suite.testAccounts["remote_account_1"]
+	replacement := *original
+	replacement.ID = id.NewULID()
+	replacement.URI = original.URI + "/replacement"
+	// The old actor still owns this unique key ID.
+	suite.Error(suite.db.ReplaceRemoteAccountHandle(ctx, original, &replacement))
+
+	stillCurrent, err := suite.db.GetAccountByUsernameDomain(ctx, original.Username, original.Domain)
+	suite.Require().NoError(err)
+	suite.Equal(original.ID, stillCurrent.ID)
+	suite.True(stillCurrent.HandleReplacedAt.IsZero())
+	_, err = suite.db.GetAccountByID(ctx, replacement.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
 }
 
 func (suite *AccountTestSuite) TestGetAccountStatuses() {

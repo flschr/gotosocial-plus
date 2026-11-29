@@ -47,6 +47,60 @@ type AccountTestSuite struct {
 	DereferencerStandardTestSuite
 }
 
+func (suite *AccountTestSuite) TestReplaceRemoteHandleOnlyAfterWebFingerConfirms() {
+	const (
+		originalURI = "https://turnip.farm/users/turniplover6969"
+		replacedURI = "https://turnip.farm/actors/turniplover6969"
+	)
+	ctx := suite.T().Context()
+	fetching := suite.testAccounts["local_account_1"]
+	previous, _, err := suite.dereferencer.GetAccountByURI(ctx, fetching.Username, testrig.URLMustParse(originalURI), false)
+	suite.Require().NoError(err)
+	previous.FetchedAt = time.Time{}
+	suite.Require().NoError(suite.db.UpdateAccount(ctx, previous, "fetched_at"))
+
+	actor := testrig.NewTestFediPeople()[originalURI]
+	ap.SetJSONLDId(actor, testrig.URLMustParse(replacedURI))
+	setPublicKey(actor, replacedURI, replacedURI+"#main-key", fetching.PublicKey)
+	suite.client.TestRemotePeople[replacedURI] = actor
+
+	fingerURI := originalURI
+	fallback := suite.client
+	client := testrig.NewMockHTTPClient(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "turnip.farm" || req.URL.Path != "/.well-known/webfinger" {
+			return fallback.Do(req)
+		}
+		payload := fmt.Sprintf(`{"subject":"acct:%s@%s","links":[{"rel":"self","type":"application/activity+json","href":%q}]}`,
+			previous.Username, previous.Domain, fingerURI)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/jrd+json"}},
+			Body: io.NopCloser(strings.NewReader(payload)), Request: req}, nil
+	}, "")
+	suite.dereferencer = dereferencing.NewDereferencer(
+		&suite.state, suite.converter, testrig.NewTestTransportController(&suite.state, client),
+		suite.visFilter, suite.intFilter, suite.relayFilter, suite.media,
+	)
+
+	_, _, err = suite.dereferencer.GetAccountByURI(ctx, fetching.Username, testrig.URLMustParse(replacedURI), false)
+	suite.Require().ErrorContains(err, "WebFinger did not confirm")
+	current, err := suite.db.GetAccountByUsernameDomain(ctx, previous.Username, previous.Domain)
+	suite.Require().NoError(err)
+	suite.Equal(previous.ID, current.ID)
+	suite.True(current.HandleReplacedAt.IsZero())
+
+	fingerURI = replacedURI
+	current, _, err = suite.dereferencer.GetAccountByUsernameDomain(ctx, fetching.Username, previous.Username, previous.Domain)
+	suite.Require().NoError(err)
+	suite.Equal(replacedURI, current.URI)
+	suite.NotEqual(previous.ID, current.ID)
+
+	old, _, err := suite.dereferencer.GetAccountByURI(ctx, fetching.Username, testrig.URLMustParse(originalURI), false)
+	suite.Require().NoError(err)
+	suite.Equal(previous.ID, old.ID)
+	suite.Equal(originalURI, old.URI)
+	suite.False(old.HandleReplacedAt.IsZero())
+	suite.True(old.PublicKey.Equal(previous.PublicKey))
+}
+
 func (suite *AccountTestSuite) TestDereferenceGroup() {
 	fetchingAccount := suite.testAccounts["local_account_1"]
 

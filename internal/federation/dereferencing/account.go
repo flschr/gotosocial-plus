@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"time"
 
 	"code.superseriousbusiness.org/activity/pub"
@@ -34,6 +35,7 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/media"
+	"code.superseriousbusiness.org/gotosocial/internal/transport"
 	"code.superseriousbusiness.org/gotosocial/internal/util"
 	errorsv2 "codeberg.org/gruf/go-errors/v2"
 )
@@ -60,7 +62,7 @@ func accountFresh(
 		return true
 	}
 
-	if account.IsSuspended() {
+	if account.IsSuspended() || !account.HandleReplacedAt.IsZero() {
 		// Can't/won't refresh
 		// suspended accounts.
 		return true
@@ -307,15 +309,21 @@ func (d *Dereferencer) getAccountByUsernameDomain(
 	}
 
 	// Try to update existing account model.
-	latest, accountable, err := d.RefreshAccount(ctx,
-		requestUser,
-		account,
-		nil,
-		nil,
-	)
-	if err != nil {
-		// Fallback to existing.
-		return account, nil, nil //nolint
+	latest := account
+	var accountable ap.Accountable
+	if !accountFresh(account, nil) {
+		// Handle lookup may discover a new actor. URI-based refreshes
+		// stay pinned to the already stored actor identity.
+		latest, accountable, err = d.enrichAccountSafely(ctx, requestUser, nil, account, nil)
+		if err != nil {
+			log.Errorf(ctx, "error refreshing account by handle: %v", err)
+			return account, nil, nil
+		}
+		if latest.ID != account.ID {
+			if err := d.state.DB.StubAccountStats(ctx, latest); err != nil {
+				return nil, nil, gtserror.Newf("error stubbing replacement account stats: %w", err)
+			}
+		}
 	}
 
 	if accountable == nil {
@@ -449,7 +457,7 @@ func (d *Dereferencer) enrichAccountSafely(
 ) (*gtsmodel.Account, ap.Accountable, error) {
 	// Noop if account suspended;
 	// we don't want to deref it.
-	if account.IsSuspended() {
+	if account.IsSuspended() || !account.HandleReplacedAt.IsZero() {
 		return account, nil, nil
 	}
 
@@ -545,6 +553,10 @@ func (d *Dereferencer) enrichAccount(
 		initialURI = new(url.URL)
 		*initialURI = *uri
 	}
+	identityURI := ""
+	if !account.IsNew() {
+		identityURI = account.URI
+	}
 
 	// Pre-fetch a transport for requesting username, used by later deref procedures.
 	tsport, err := d.transportController.NewTransportForUsername(ctx, requestUser)
@@ -576,6 +588,17 @@ func (d *Dereferencer) enrichAccount(
 				"error webfingering[1] remote account %s@%s: %v",
 				account.Username, account.Domain, err,
 			)
+
+		case identityURI != "" && accURI.String() != identityURI:
+			if initialURI == nil {
+				// WebFinger found a new actor for this handle. Start
+				// with a fresh internal identity and confirm it at insert.
+				account = &gtsmodel.Account{
+					ID: id.NewULID(), Username: accUsername, Domain: accDomain, URI: accURI.String(),
+				}
+				identityURI = account.URI
+				uri = accURI
+			}
 
 		case account.Domain != accDomain:
 			// After webfinger, we now have correct account domain from which we can do a final DB check.
@@ -728,6 +751,9 @@ func (d *Dereferencer) enrichAccount(
 		// returned error, so we don't need to do it here.
 		err := gtserror.Newf("error converting %s to gts model: %w", uri, err)
 		return nil, nil, err
+	}
+	if identityURI != "" && latestAcc.URI != identityURI {
+		return nil, nil, gtserror.Newf("remote actor ID changed from %s to %s", identityURI, latestAcc.URI)
 	}
 
 	if account.Username == "" {
@@ -906,7 +932,7 @@ func (d *Dereferencer) enrichAccount(
 		}
 
 		// This is new, put it in the database.
-		err := d.state.DB.PutAccount(ctx, latestAcc)
+		err := d.putNewRemoteAccount(ctx, tsport, latestAcc)
 		if err != nil {
 			return nil, nil, gtserror.Newf("error putting in database: %w", err)
 		}
@@ -924,6 +950,34 @@ func (d *Dereferencer) enrichAccount(
 	}
 
 	return latestAcc, apubAcc, nil
+}
+
+func (d *Dereferencer) putNewRemoteAccount(ctx context.Context, transport transport.Transport, account *gtsmodel.Account) error {
+	unlock, err := d.lockDereference(ctx, "handle:"+strings.ToLower(account.Username)+"@"+account.Domain)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	previous, err := d.state.DB.GetAccountByUsernameDomain(gtscontext.SetBarebones(ctx), account.Username, account.Domain)
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		return err
+	}
+	if previous == nil || previous.URI == account.URI {
+		return d.state.DB.PutAccount(ctx, account)
+	}
+	if previous.IsLocal() || previous.IsSuspended() {
+		return gtserror.New("the existing handle cannot be replaced automatically")
+	}
+
+	_, domain, uri, err := d.fingerRemoteAccount(ctx, transport, account.Username, account.Domain)
+	if err != nil {
+		return gtserror.Newf("could not verify replacement account through WebFinger: %w", err)
+	}
+	if uri.Scheme != "https" || uri.User != nil || domain != account.Domain || uri.String() != account.URI {
+		return gtserror.New("WebFinger did not confirm the new actor for this handle")
+	}
+	return d.state.DB.ReplaceRemoteAccountHandle(ctx, previous, account)
 }
 
 func (d *Dereferencer) fetchAccountAvatar(
