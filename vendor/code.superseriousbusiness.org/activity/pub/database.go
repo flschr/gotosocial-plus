@@ -58,10 +58,11 @@ type Database interface {
 	// This allows your server to skip remote dereferencing of iris
 	// in order to speed up message delivery, if desired.
 	//
-	// It is acceptable to just return nil or an empty slice for the inboxIRIs,
+	// It is acceptable to return nil for the inboxIRIs,
 	// if you don't know the inbox iri, or you don't wish to use this feature.
 	// In this case, the library will attempt to resolve inboxes of the iri
 	// by remote dereferencing instead.
+	// A non-nil empty slice means there are no eligible inboxes for the IRI.
 	//
 	// If the input iri is the iri of an Actor, then the inbox for the actor
 	// should be returned as a single-entry slice.
