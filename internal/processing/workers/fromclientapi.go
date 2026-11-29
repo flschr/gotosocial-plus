@@ -854,21 +854,10 @@ func (p *clientAPI) UpdateStatus(ctx context.Context, cMsg *messages.FromClientA
 		log.Errorf(ctx, "error streaming status edit: %v", err)
 	}
 
-	// Re-run the durable Bluesky delivery for existing crossposts. If the
-	// status is no longer eligible (for example after a privacy downgrade),
-	// remove its public Bluesky counterpart instead.
+	// Delivery checks the current policy and updates or removes the mapping.
 	if _, err := p.state.DB.GetBlueskyPostByStatusID(ctx, status.ID); err == nil {
-		connection, connectionErr := p.state.DB.GetBlueskyConnectionByAccountID(ctx, status.AccountID)
-		isReply, replyErr := bluesky.IsReplyTarget(ctx, p.state, status)
-		if (connectionErr == nil && bluesky.ShouldUpsertMappedStatus(status, connection, isReply)) ||
-			(errors.Is(connectionErr, db.ErrNoEntries) && bluesky.ShouldUpsertMappedStatus(status, nil, isReply)) {
-			if _, queueErr := bluesky.QueueStatus(ctx, p.state, status); queueErr != nil {
-				log.Errorf(ctx, "error queueing Bluesky status update: %v", queueErr)
-			}
-		} else if replyErr != nil {
-			log.Errorf(ctx, "error checking Bluesky reply mapping: %v", replyErr)
-		} else if _, queueErr := bluesky.QueueDelete(ctx, p.state, status.AccountID, status.ID); queueErr != nil {
-			log.Errorf(ctx, "error queueing Bluesky privacy update: %v", queueErr)
+		if _, queueErr := bluesky.QueueStatus(ctx, p.state, status); queueErr != nil {
+			log.Errorf(ctx, "error queueing Bluesky status update: %v", queueErr)
 		}
 	} else if !errors.Is(err, db.ErrNoEntries) {
 		log.Errorf(ctx, "error checking Bluesky status mapping: %v", err)
@@ -1074,16 +1063,6 @@ func (p *clientAPI) DeleteStatus(ctx context.Context, cMsg *messages.FromClientA
 		log.Errorf(ctx, "error federating status %s delete: %v", status.URI, err)
 	}
 
-	// Remove the public Bluesky copy before stubbing the local source status.
-	// A failure leaves the local status intact enough for a later retry and is
-	// logged prominently; the mapping is retained until remote deletion works.
-	if err := bluesky.DeleteStatus(ctx, p.state, status.ID); err != nil {
-		log.Errorf(ctx, "error deleting status %s from Bluesky: %v", status.URI, err)
-		if _, queueErr := bluesky.QueueDelete(ctx, p.state, status.AccountID, status.ID); queueErr != nil {
-			log.Errorf(ctx, "error queueing Bluesky delete retry: %v", queueErr)
-		}
-	}
-
 	// Don't delete attachments, just unattach them:
 	// this request comes from the client API and the
 	// poster may want to use attachments again later.
@@ -1106,6 +1085,14 @@ func (p *clientAPI) DeleteStatus(ctx context.Context, cMsg *messages.FromClientA
 		wipe,
 	); err != nil {
 		log.Errorf(ctx, "error deleting status %s: %v", status.URI, err)
+	}
+	// The local stub prevents an older upsert from recreating the remote copy.
+	// The account lock also covers any publication already in progress.
+	if err := bluesky.DeleteStatus(ctx, p.state, status.AccountID, status.ID); err != nil {
+		log.Errorf(ctx, "error deleting status %s from Bluesky: %v", status.URI, err)
+		if _, queueErr := bluesky.QueueDelete(ctx, p.state, status.AccountID, status.ID); queueErr != nil {
+			log.Errorf(ctx, "error queueing Bluesky delete retry: %v", queueErr)
+		}
 	}
 
 	return nil

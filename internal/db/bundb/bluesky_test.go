@@ -750,7 +750,10 @@ func (suite *BlueskyTestSuite) TestMappedEditWaitsWhileDisconnected() {
 		Action: "upsert", NextAttemptAt: time.Now(),
 	}
 	suite.Require().NoError(suite.db.PutBlueskyDelivery(ctx, delivery))
-	suite.Error(bluesky.ProcessDelivery(ctx, &suite.state, typeutils.NewConverter(&suite.state), delivery))
+	claimed, err := suite.db.ClaimDueBlueskyDeliveries(ctx, time.Now().Add(time.Second), time.Now().Add(time.Minute), 1)
+	suite.Require().NoError(err)
+	suite.Require().Len(claimed, 1)
+	suite.Error(bluesky.ProcessDelivery(ctx, &suite.state, typeutils.NewConverter(&suite.state), claimed[0]))
 	storedDelivery, err := suite.db.GetBlueskyDeliveryByStatusID(ctx, status.ID)
 	suite.Require().NoError(err)
 	suite.Equal("upsert", storedDelivery.Action)
@@ -919,7 +922,10 @@ func (suite *BlueskyTestSuite) TestDisconnectCleanupPreservesPostMappingsAndRese
 		URL: "https://bsky.app/profile/did:plc:preserve/post/root",
 	}
 	suite.Require().NoError(suite.db.PutBlueskyPost(ctx, post))
-	isReply, err := bluesky.IsReplyTarget(ctx, &suite.state, &gtsmodel.Status{InReplyToID: status.ID})
+	reply := *status
+	reply.ID = id.NewULID()
+	reply.InReplyToID = status.ID
+	isReply, err := bluesky.IsReplyTarget(ctx, &suite.state, &reply)
 	suite.Require().NoError(err)
 	suite.True(isReply)
 	delivery := &gtsmodel.BlueskyDelivery{
@@ -1191,6 +1197,18 @@ func (suite *BlueskyTestSuite) TestApplicationFilterDiscardsQueuedNewPost() {
 }
 
 func (suite *BlueskyTestSuite) TestApplicationFilterDeletesQueuedMappedReply() {
+	suite.checkQueuedReplyRemoval(false, true)
+}
+
+func (suite *BlueskyTestSuite) TestPrivacyPolicyDeletesQueuedMappedSelfReply() {
+	suite.checkQueuedReplyRemoval(true, true)
+}
+
+func (suite *BlueskyTestSuite) TestPrivacyPolicyCleansUpAfterUnacknowledgedWrite() {
+	suite.checkQueuedReplyRemoval(true, false)
+}
+
+func (suite *BlueskyTestSuite) checkQueuedReplyRemoval(private, mapped bool) {
 	previousKey := config.GetBlueskyOAuthEncryptionKey()
 	defer config.SetBlueskyOAuthEncryptionKey(previousKey)
 	config.SetBlueskyOAuthEncryptionKey(base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -1203,16 +1221,28 @@ func (suite *BlueskyTestSuite) TestApplicationFilterDeletesQueuedMappedReply() {
 
 	accessToken := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"scope":"com.atproto.appPass"}`)) + ".signature"
 	deletedCollections := make([]string, 0, 2)
+	var attemptedKey string
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Content-Type", "application/json")
 		switch request.URL.Path {
 		case "/xrpc/com.atproto.server.createSession":
 			_, _ = response.Write([]byte(`{"accessJwt":"` + accessToken + `","refreshJwt":"filter-refresh","did":"did:plc:filtered-reply"}`))
+		case "/xrpc/com.atproto.repo.putRecord":
+			var body struct {
+				RKey string `json:"rkey"`
+			}
+			suite.Require().NoError(json.NewDecoder(request.Body).Decode(&body))
+			attemptedKey = body.RKey
+			response.WriteHeader(http.StatusServiceUnavailable)
 		case "/xrpc/com.atproto.repo.deleteRecord":
 			var body struct {
 				Collection string `json:"collection"`
+				RKey       string `json:"rkey"`
 			}
 			suite.Require().NoError(json.NewDecoder(request.Body).Decode(&body))
+			if !mapped {
+				suite.Equal(attemptedKey, body.RKey)
+			}
 			deletedCollections = append(deletedCollections, body.Collection)
 			_, _ = response.Write([]byte(`{}`))
 		default:
@@ -1223,7 +1253,7 @@ func (suite *BlueskyTestSuite) TestApplicationFilterDeletesQueuedMappedReply() {
 
 	ctx := suite.T().Context()
 	account := suite.testAccounts["local_account_1"]
-	status := suite.testStatuses["local_account_1_status_1"]
+	status := *suite.testStatuses["local_account_1_status_1"]
 	appPasswordData, err := bluesky.CreateAppPasswordData(
 		ctx, &suite.state, account.ID, server.URL,
 		"did:plc:filtered-reply", "test-app-password",
@@ -1233,7 +1263,7 @@ func (suite *BlueskyTestSuite) TestApplicationFilterDeletesQueuedMappedReply() {
 		ID: id.NewULID(), AccountID: account.ID, DID: "did:plc:filtered-reply",
 		Handle: "filtered-reply.test", PDSURL: server.URL,
 		AppPasswordData: appPasswordData, CrosspostPublic: true,
-		CrosspostApplicationFilter: true, CrosspostApplicationIDs: []string{"selected-blog-app"},
+		CrosspostApplicationFilter: !private, CrosspostApplicationIDs: []string{"selected-blog-app"},
 	}
 	suite.Require().NoError(suite.db.PutBlueskyConnection(ctx, connection))
 	post := &gtsmodel.BlueskyPost{
@@ -1243,9 +1273,36 @@ func (suite *BlueskyTestSuite) TestApplicationFilterDeletesQueuedMappedReply() {
 		ParentURI: "at://did:plc:filtered-reply/app.bsky.feed.post/root", ParentCID: "root-cid",
 		URL: "https://bsky.app/profile/did:plc:filtered-reply/post/reply",
 	}
-	suite.Require().NoError(suite.db.PutBlueskyPost(ctx, post))
-	_, err = bluesky.QueueStatus(ctx, &suite.state, status)
+	if mapped {
+		suite.Require().NoError(suite.db.PutBlueskyPost(ctx, post))
+	}
+	_, err = bluesky.QueueStatus(ctx, &suite.state, &status)
 	suite.Require().NoError(err)
+	if !mapped {
+		claimed, err := suite.db.ClaimDueBlueskyDeliveries(ctx, time.Now().Add(time.Second), time.Now().Add(time.Minute), 1)
+		suite.Require().NoError(err)
+		suite.Require().Len(claimed, 1)
+		suite.Error(bluesky.ProcessDelivery(ctx, &suite.state, typeutils.NewConverter(&suite.state), claimed[0]))
+		suite.NotEmpty(attemptedKey)
+		_, err = suite.db.GetBlueskyPostByStatusID(ctx, status.ID)
+		suite.ErrorIs(err, db.ErrNoEntries)
+		requeued, err := bluesky.QueueStatus(ctx, &suite.state, &status)
+		suite.Require().NoError(err)
+		suite.True(requeued.WriteStarted)
+	}
+	if private {
+		parent := suite.testStatuses["local_account_1_status_2"]
+		suite.Require().NoError(suite.db.PutBlueskyPost(ctx, &gtsmodel.BlueskyPost{
+			ID: id.NewULID(), ConnectionID: connection.ID, AccountID: account.ID, StatusID: parent.ID,
+			URI: post.ParentURI, CID: post.ParentCID,
+			URL: "https://bsky.app/profile/did:plc:filtered-reply/post/root",
+		}))
+		status.Visibility = gtsmodel.VisibilityFollowersOnly
+		status.InReplyToID = parent.ID
+		status.InReplyToURI = parent.URI
+		status.InReplyToAccountID = parent.AccountID
+		suite.Require().NoError(suite.db.UpdateStatus(ctx, &status, "visibility", "in_reply_to_id", "in_reply_to_uri", "in_reply_to_account_id"))
+	}
 	claimed, err := suite.db.ClaimDueBlueskyDeliveries(ctx, time.Now().Add(time.Second), time.Now().Add(time.Minute), 1)
 	suite.Require().NoError(err)
 	suite.Require().Len(claimed, 1)
@@ -1256,4 +1313,151 @@ func (suite *BlueskyTestSuite) TestApplicationFilterDeletesQueuedMappedReply() {
 	suite.ErrorIs(err, db.ErrNoEntries)
 	_, err = suite.db.GetBlueskyPostByStatusID(ctx, status.ID)
 	suite.ErrorIs(err, db.ErrNoEntries)
+}
+
+func (suite *BlueskyTestSuite) TestSupersededClaimLeavesNewDeliveryPending() {
+	ctx := suite.T().Context()
+	status := suite.testStatuses["local_account_1_status_1"]
+	_, err := bluesky.QueueDelete(ctx, &suite.state, status.AccountID, status.ID)
+	suite.Require().NoError(err)
+	claimed, err := suite.db.ClaimDueBlueskyDeliveries(ctx, time.Now().Add(time.Second), time.Now().Add(time.Minute), 1)
+	suite.Require().NoError(err)
+	suite.Require().Len(claimed, 1)
+	replacement, err := bluesky.QueueStatus(ctx, &suite.state, status)
+	suite.Require().NoError(err)
+	suite.Require().NoError(suite.db.PutBlueskyPost(ctx, &gtsmodel.BlueskyPost{
+		ID: id.NewULID(), ConnectionID: id.NewULID(), AccountID: status.AccountID, StatusID: status.ID,
+		URI: "at://did:plc:stale-claim/app.bsky.feed.post/root", CID: "root-cid",
+		URL: "https://bsky.app/profile/did:plc:stale-claim/post/root",
+	}))
+	suite.Require().NoError(bluesky.ProcessDelivery(ctx, &suite.state, typeutils.NewConverter(&suite.state), claimed[0]))
+	current, err := suite.db.GetBlueskyDeliveryByStatusID(ctx, status.ID)
+	suite.Require().NoError(err)
+	suite.Equal(replacement.Generation, current.Generation)
+	suite.Equal("upsert", current.Action)
+	_, err = suite.db.GetBlueskyPostByStatusID(ctx, status.ID)
+	suite.Require().NoError(err)
+}
+
+func (suite *BlueskyTestSuite) TestPendingUpsertForDeletedStatusCompletesWithoutPublication() {
+	ctx := suite.T().Context()
+	status := suite.testStatuses["local_account_1_status_1"]
+	suite.Require().NoError(suite.db.PutBlueskyConnection(ctx, &gtsmodel.BlueskyConnection{
+		ID: id.NewULID(), AccountID: status.AccountID, DID: "did:plc:deleted-status",
+		Handle: "deleted-status.test", PDSURL: "https://pds.example.test",
+		AppPasswordData: []byte("invalid"), CrosspostPublic: true,
+	}))
+	_, err := bluesky.QueueStatus(ctx, &suite.state, status)
+	suite.Require().NoError(err)
+	suite.Require().NoError(suite.db.StubStatus(ctx, status, false))
+	claimed, err := suite.db.ClaimDueBlueskyDeliveries(ctx, time.Now().Add(time.Second), time.Now().Add(time.Minute), 1)
+	suite.Require().NoError(err)
+	suite.Require().Len(claimed, 1)
+	suite.Require().NoError(bluesky.ProcessDelivery(ctx, &suite.state, typeutils.NewConverter(&suite.state), claimed[0]))
+	_, err = suite.db.GetBlueskyDeliveryByStatusID(ctx, status.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
+}
+
+func (suite *BlueskyTestSuite) TestSelfReplyEligibilityAndPersistedDelivery() {
+	ctx := suite.T().Context()
+	parent := suite.testStatuses["local_account_1_status_1"]
+	reply := *suite.testStatuses["local_account_1_status_3"]
+	reply.InReplyToID = parent.ID
+	reply.InReplyToURI = parent.URI
+	reply.InReplyToAccountID = parent.AccountID
+	suite.Require().NoError(suite.db.UpdateStatus(ctx, &reply, "in_reply_to_id", "in_reply_to_uri", "in_reply_to_account_id"))
+
+	// Seed a connection with unusable test credentials. A rejected delivery
+	// must complete without trying to authenticate or publish.
+	connection := &gtsmodel.BlueskyConnection{
+		ID: id.NewULID(), AccountID: parent.AccountID, DID: "did:plc:reply-policy",
+		Handle: "reply-policy.test", PDSURL: "https://pds.example.test",
+		AppPasswordData: []byte("invalid"), CrosspostPublic: true,
+	}
+	suite.Require().NoError(suite.db.PutBlueskyConnection(ctx, connection))
+	parentPost := &gtsmodel.BlueskyPost{
+		ID: id.NewULID(), ConnectionID: connection.ID, AccountID: parent.AccountID, StatusID: parent.ID,
+		URI: "at://did:plc:reply-policy/app.bsky.feed.post/root", CID: "root-cid",
+		URL: "https://bsky.app/profile/did:plc:reply-policy/post/root",
+	}
+	suite.Require().NoError(suite.db.PutBlueskyPost(ctx, parentPost))
+
+	for _, visibility := range []gtsmodel.Visibility{
+		gtsmodel.VisibilityUnlocked, gtsmodel.VisibilityFollowersOnly,
+		gtsmodel.VisibilityMutualsOnly, gtsmodel.VisibilityDirect,
+	} {
+		candidate := reply
+		candidate.Visibility = visibility
+		eligible, err := bluesky.IsReplyTarget(ctx, &suite.state, &candidate)
+		suite.Require().NoError(err)
+		suite.False(eligible, "visibility %v", visibility)
+	}
+
+	public := reply
+	public.Visibility = gtsmodel.VisibilityPublic
+	eligible, err := bluesky.IsReplyTarget(ctx, &suite.state, &public)
+	suite.Require().NoError(err)
+	suite.True(eligible)
+	localOnly, withPoll, withMention := public, public, public
+	localOnly.Flags.SetFederated(false)
+	withPoll.PollID = id.NewULID()
+	withMention.MentionIDs = []string{id.NewULID()}
+	for _, candidate := range []gtsmodel.Status{
+		localOnly, withPoll, withMention,
+	} {
+		eligible, err := bluesky.IsReplyTarget(ctx, &suite.state, &candidate)
+		suite.Require().NoError(err)
+		suite.False(eligible)
+	}
+
+	_, err = bluesky.QueueStatus(ctx, &suite.state, &reply)
+	suite.Require().NoError(err)
+	claimed, err := suite.db.ClaimDueBlueskyDeliveries(ctx, time.Now().Add(time.Second), time.Now().Add(time.Minute), 1)
+	suite.Require().NoError(err)
+	suite.Require().Len(claimed, 1)
+	suite.Require().NoError(bluesky.ProcessDelivery(ctx, &suite.state, typeutils.NewConverter(&suite.state), claimed[0]))
+	_, err = suite.db.GetBlueskyDeliveryByStatusID(ctx, reply.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
+	_, err = suite.db.GetBlueskyPostByStatusID(ctx, reply.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
+
+	proxy := suite.testStatuses["local_account_1_status_2"]
+	interaction := &gtsmodel.BlueskyInteraction{
+		ID: id.NewULID(), AccountID: parent.AccountID, StatusID: proxy.ID,
+		URI: "at://did:plc:other/app.bsky.feed.post/reply", CID: "reply-cid",
+		RootURI: parentPost.URI, RootCID: parentPost.CID,
+		ParentURI: parentPost.URI, ParentCID: parentPost.CID,
+		AuthorDID: "did:plc:other", AuthorHandle: "other.test",
+		URL: "https://bsky.app/profile/other.test/post/reply",
+	}
+	suite.Require().NoError(suite.db.PutBlueskyInteraction(ctx, interaction))
+	reply.InReplyToID = proxy.ID
+	reply.Visibility = gtsmodel.VisibilityDirect
+	reply.Flags.SetFederated(false)
+	eligible, err = bluesky.IsReplyTarget(ctx, &suite.state, &reply)
+	suite.Require().NoError(err)
+	suite.True(eligible)
+
+	// A mapped reply can still be edited after disconnect dropped the
+	// imported interaction. Its recorded parent author identifies the proxy.
+	instance, err := suite.db.GetInstanceAccount(ctx, "")
+	suite.Require().NoError(err)
+	reply.InReplyToAccountID = instance.ID
+	suite.Require().NoError(suite.db.PutBlueskyPost(ctx, &gtsmodel.BlueskyPost{
+		ID: id.NewULID(), ConnectionID: connection.ID, AccountID: reply.AccountID, StatusID: reply.ID,
+		URI: "at://did:plc:reply-policy/app.bsky.feed.post/answer", CID: "answer-cid",
+		ParentURI: interaction.URI, ParentCID: interaction.CID,
+		RootURI: interaction.RootURI, RootCID: interaction.RootCID,
+		URL: "https://bsky.app/profile/did:plc:reply-policy/post/answer",
+	}))
+	suite.Require().NoError(suite.db.DeleteBlueskyInteraction(ctx, interaction.ID))
+	eligible, err = bluesky.IsReplyTarget(ctx, &suite.state, &reply)
+	suite.Require().NoError(err)
+	suite.True(eligible)
+
+	reply.InReplyToID = parent.ID
+	reply.InReplyToAccountID = parent.AccountID
+	eligible, err = bluesky.IsReplyTarget(ctx, &suite.state, &reply)
+	suite.Require().NoError(err)
+	suite.False(eligible)
 }

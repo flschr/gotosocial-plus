@@ -18,25 +18,45 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
-func DeleteStatus(ctx context.Context, state *state.State, statusID string) error {
-	return deleteStatus(ctx, state, statusID, true, true)
-}
-
-func deleteStatus(ctx context.Context, state *state.State, statusID string, cleanupDelivery, acquireAccountLock bool) error {
+func DeleteStatus(ctx context.Context, state *state.State, accountID, statusID string) error {
+	defer lockAccount(accountID)()
 	post, err := state.DB.GetBlueskyPostByStatusID(ctx, statusID)
-	if errors.Is(err, db.ErrNoEntries) {
-		if cleanupDelivery {
-			return state.DB.DeleteBlueskyDeliveryByStatusID(ctx, statusID)
-		}
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
 		return err
 	}
-	if acquireAccountLock {
-		defer lockAccount(post.AccountID)()
+	delivery, err := state.DB.GetBlueskyDeliveryByStatusID(ctx, statusID)
+	if err != nil && !errors.Is(err, db.ErrNoEntries) {
+		return err
 	}
-	connection, err := state.DB.GetBlueskyConnectionByAccountID(ctx, post.AccountID)
+	if delivery != nil && delivery.AccountID != accountID {
+		return errors.New("Bluesky delivery belongs to a different account")
+	}
+	if err := deleteStatusRecord(ctx, state, accountID, statusID, post, delivery != nil && delivery.WriteStarted); err != nil {
+		return err
+	}
+	return state.DB.DeleteBlueskyDeliveryByStatusID(ctx, statusID)
+}
+
+// deleteStatusRecord requires the account lock. A recorded write intent allows
+// cleanup at the deterministic key even if the response or mapping was lost.
+func deleteStatusRecord(ctx context.Context, state *state.State, accountID, statusID string, post *gtsmodel.BlueskyPost, writeStarted bool) error {
+	if post == nil && !writeStarted {
+		return nil
+	}
+	var rkey string
+	if post != nil {
+		if post.AccountID != accountID {
+			return errors.New("Bluesky mapping belongs to a different account")
+		}
+		rkey = post.URI[strings.LastIndex(post.URI, "/")+1:]
+	} else {
+		var err error
+		rkey, err = recordKeyForStatusID(statusID)
+		if err != nil {
+			return err
+		}
+	}
+	connection, err := state.DB.GetBlueskyConnectionByAccountID(ctx, accountID)
 	if errors.Is(err, db.ErrNoEntries) {
 		return fmt.Errorf("Bluesky account is disconnected; remote deletion will resume after reconnect: %w", err)
 	}
@@ -47,18 +67,14 @@ func deleteStatus(ctx context.Context, state *state.State, statusID string, clea
 	if err != nil {
 		return err
 	}
-	rkey := post.URI[strings.LastIndex(post.URI, "/")+1:]
 	if err := deleteATRecord(ctx, client, connection.DID, "app.bsky.feed.threadgate", rkey, true); err != nil {
 		return fmt.Errorf("delete Bluesky threadgate: %w", err)
 	}
 	if err := deleteATRecord(ctx, client, connection.DID, "app.bsky.feed.post", rkey, true); err != nil {
 		return fmt.Errorf("delete Bluesky post: %w", err)
 	}
-	if err := state.DB.DeleteBlueskyPost(ctx, post.ID); err != nil {
-		return err
-	}
-	if cleanupDelivery {
-		return state.DB.DeleteBlueskyDeliveryByStatusID(ctx, statusID)
+	if post != nil {
+		return state.DB.DeleteBlueskyPost(ctx, post.ID)
 	}
 	return nil
 }
