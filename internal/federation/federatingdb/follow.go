@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"code.superseriousbusiness.org/activity/streams/vocab"
 	"code.superseriousbusiness.org/gopkg/log"
@@ -79,7 +80,10 @@ func (f *DB) Follow(ctx context.Context, followable vocab.ActivityStreamsFollow)
 			receiving.URI, followreq.TargetAccount.URI)
 	}
 
-	// fedibench interop lab, finding 4: a Follow is idempotent per
+	unlock := f.state.LockFollow(followreq.AccountID, followreq.TargetAccountID)
+	defer unlock()
+
+	// A Follow is idempotent per
 	// (follower, target). Senders repeat Follows with a new activity
 	// id (Misskey and Akkoma when the user presses follow again on a
 	// pending request; anyone after a timeout). Answer 2xx and keep
@@ -101,10 +105,12 @@ func (f *DB) Follow(ctx context.Context, followable vocab.ActivityStreamsFollow)
 
 		// Lost a race with a concurrent Follow from the
 		// same account: the request exists now, adopt it.
-		if _, err := f.repeatedFollow(ctx, followreq, receiving, requesting); err != nil {
+		if handled, err := f.repeatedFollow(ctx, followreq, receiving, requesting); err != nil {
 			return err
+		} else if handled {
+			return nil
 		}
-		return nil
+		return gtserror.Newf("unresolved conflict inserting %s into db: %w", followreq.URI, err)
 	}
 
 	// Push message to worker queue to handle followreq side-effects.
@@ -122,11 +128,8 @@ func (f *DB) Follow(ctx context.Context, followable vocab.ActivityStreamsFollow)
 // repeatedFollow handles a Follow for a (follower, target) pair that
 // already has a follow or a pending follow request (fedibench interop lab, finding 4).
 //
-//   - pending request: the stored request takes the new activity URI
-//     (a later Accept / Reject then references the newest Follow, as
-//     Mastodon does); no second notification.
-//   - already following: the follow takes the new URI and the Accept is
-//     sent again, so a sender that lost track of the state converges.
+// The canonical URI stays stable. Remember additional IDs so an Undo can
+// reference any Follow from the current relationship or request.
 //
 // Returns handled=false when neither exists (a normal, new Follow).
 func (f *DB) repeatedFollow(
@@ -142,18 +145,21 @@ func (f *DB) repeatedFollow(
 		return false, gtserror.Newf("db error checking follow: %w", err)
 	}
 	if follow != nil {
-		if follow.URI != followreq.URI {
-			follow.URI = followreq.URI
-			if err := f.state.DB.UpdateFollow(ctx, follow, "uri"); err != nil {
-				return false, gtserror.Newf("db error updating follow uri: %w", err)
+		if follow.URI != followreq.URI && !slices.Contains(follow.AlternateURIs, followreq.URI) {
+			follow.AlternateURIs = append(slices.Clone(follow.AlternateURIs), followreq.URI)
+			if err := f.state.DB.UpdateFollow(ctx, follow, "alternate_uris"); err != nil {
+				return false, gtserror.Newf("db error saving alternate follow ID: %w", err)
 			}
 		}
 
-		// Re-send the Accept (no new notification).
+		// Re-send the Accept for the actual delivery (no new notification).
+		response := *follow
+		response.URI = followreq.URI
+		response.AlternateURIs = nil
 		f.state.Workers.Federator.Queue.Push(&messages.FromFediAPI{
 			APObjectType:   ap.ActivityFollow,
 			APActivityType: ap.ActivityCreate,
-			GTSModel:       follow,
+			GTSModel:       &response,
 			Receiving:      receiving,
 			Requesting:     requesting,
 		})
@@ -168,10 +174,10 @@ func (f *DB) repeatedFollow(
 		return false, nil
 	}
 
-	if req.URI != followreq.URI {
-		req.URI = followreq.URI
-		if err := f.state.DB.UpdateFollowRequest(ctx, req, "uri"); err != nil {
-			return false, gtserror.Newf("db error updating follow request uri: %w", err)
+	if req.URI != followreq.URI && !slices.Contains(req.AlternateURIs, followreq.URI) {
+		req.AlternateURIs = append(slices.Clone(req.AlternateURIs), followreq.URI)
+		if err := f.state.DB.UpdateFollowRequest(ctx, req, "alternate_uris"); err != nil {
+			return false, gtserror.Newf("db error saving alternate follow request ID: %w", err)
 		}
 	}
 	return true, nil

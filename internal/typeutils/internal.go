@@ -43,6 +43,7 @@ func FollowRequestToFollow(fr *gtsmodel.FollowRequest) *gtsmodel.Follow {
 		TargetAccountID: fr.TargetAccountID,
 		ShowReblogs:     util.Ptr(*fr.ShowReblogs),
 		URI:             fr.URI,
+		AlternateURIs:   fr.AlternateURIs,
 		Notify:          util.Ptr(*fr.Notify),
 	}
 }

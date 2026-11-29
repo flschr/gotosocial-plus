@@ -47,6 +47,19 @@ func (suite *FollowTestSuite) asFollow(id string, from, to *gtsmodel.Account) vo
 	return f
 }
 
+func (suite *FollowTestSuite) undoFollow(from *gtsmodel.Account, follow vocab.ActivityStreamsFollow, embedded bool) vocab.ActivityStreamsUndo {
+	undo := streams.NewActivityStreamsUndo()
+	ap.AppendActorIRIs(undo, testrig.URLMustParse(from.URI))
+	obj := streams.NewActivityStreamsObjectProperty()
+	if embedded {
+		obj.AppendActivityStreamsFollow(follow)
+	} else {
+		obj.AppendIRI(ap.GetJSONLDId(follow))
+	}
+	undo.SetActivityStreamsObject(obj)
+	return undo
+}
+
 func (suite *FollowTestSuite) TestRepeatedFollowWhilePending() {
 	requesting := suite.testAccounts["remote_account_1"]
 	receiving := suite.testAccounts["local_account_2"] // locked
@@ -67,11 +80,17 @@ func (suite *FollowTestSuite) TestRepeatedFollowWhilePending() {
 	suite.NoError(suite.federatingDB.Follow(ctx, suite.asFollow(second, requesting, receiving)))
 
 	req, err := suite.db.GetFollowRequest(ctx, requesting.ID, receiving.ID)
-	suite.NoError(err)
-	suite.Equal(second, req.URI, "the request adopts the newest Follow id")
+	suite.Require().NoError(err)
+	suite.Equal(first, req.URI)
+	suite.Equal([]string{second}, req.AlternateURIs)
 
 	_, ok = suite.getFederatorMsg(time.Second)
 	suite.False(ok, "no second notification / processing for a repeat")
+
+	// The original ID still cancels a pending request.
+	suite.Require().NoError(suite.federatingDB.Undo(ctx, suite.undoFollow(requesting, suite.asFollow(first, requesting, receiving), true)))
+	_, err = suite.db.GetFollowRequest(ctx, requesting.ID, receiving.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
 }
 
 func (suite *FollowTestSuite) TestRepeatedFollowWhenFollowing() {
@@ -93,15 +112,49 @@ func (suite *FollowTestSuite) TestRepeatedFollowWhenFollowing() {
 	suite.NoError(suite.federatingDB.Follow(ctx, suite.asFollow(again, requesting, receiving)))
 
 	follow, err := suite.db.GetFollow(ctx, requesting.ID, receiving.ID)
-	suite.NoError(err)
-	suite.Equal(again, follow.URI, "the follow adopts the newest Follow id")
+	suite.Require().NoError(err)
+	suite.Equal(existing.URI, follow.URI)
+	suite.Equal([]string{again}, follow.AlternateURIs)
 
 	_, err = suite.db.GetFollowRequest(ctx, requesting.ID, receiving.ID)
 	suite.ErrorIs(err, db.ErrNoEntries, "no follow request next to an existing follow")
 
 	msg, ok := suite.getFederatorMsg(time.Second)
-	suite.True(ok, "the Accept is sent again")
-	suite.IsType(&gtsmodel.Follow{}, msg.GTSModel)
+	suite.Require().True(ok, "the Accept is sent again")
+	response, ok := msg.GTSModel.(*gtsmodel.Follow)
+	suite.Require().True(ok)
+	suite.Equal(again, response.LatestActivityURI())
+
+	suite.Require().NoError(suite.federatingDB.Undo(ctx, suite.undoFollow(requesting, suite.asFollow(again, requesting, receiving), false)))
+	_, err = suite.db.GetFollow(ctx, requesting.ID, receiving.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
+}
+
+func (suite *FollowTestSuite) TestFollowAliasesSurviveApprovalButNotANewRequest() {
+	requesting := suite.testAccounts["remote_account_1"]
+	receiving := suite.testAccounts["local_account_2"]
+	ctx := createTestContext(suite.T(), receiving, requesting)
+	first := suite.asFollow(requesting.URI+"/follows/first", requesting, receiving)
+	second := suite.asFollow(requesting.URI+"/follows/second", requesting, receiving)
+	third := suite.asFollow(requesting.URI+"/follows/third", requesting, receiving)
+
+	suite.Require().NoError(suite.federatingDB.Follow(ctx, first))
+	suite.Require().NoError(suite.federatingDB.Follow(ctx, second))
+	suite.Require().NoError(suite.federatingDB.Follow(ctx, first)) // Out-of-order retry.
+	follow, err := suite.db.AcceptFollowRequest(ctx, requesting.ID, receiving.ID)
+	suite.Require().NoError(err)
+	suite.Equal(ap.GetJSONLDId(second).String(), follow.LatestActivityURI())
+
+	undo := suite.undoFollow(requesting, first, false)
+	suite.Require().NoError(suite.federatingDB.Undo(ctx, undo))
+	_, err = suite.db.GetFollow(ctx, requesting.ID, receiving.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
+
+	suite.Require().NoError(suite.federatingDB.Follow(ctx, third))
+	suite.Require().NoError(suite.federatingDB.Undo(ctx, undo))
+	req, err := suite.db.GetFollowRequest(ctx, requesting.ID, receiving.ID)
+	suite.Require().NoError(err)
+	suite.Equal(ap.GetJSONLDId(third).String(), req.URI)
 }
 
 func TestFollowTestSuite(t *testing.T) {

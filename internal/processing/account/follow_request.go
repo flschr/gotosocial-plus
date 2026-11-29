@@ -32,6 +32,9 @@ import (
 
 // FollowRequestAccept handles the accepting of a follow request from the sourceAccountID to the requestingAccount (the currently authorized account).
 func (p *Processor) FollowRequestAccept(ctx context.Context, requestingAccount *gtsmodel.Account, sourceAccountID string) (*apimodel.Relationship, gtserror.WithCode) {
+	unlock := p.state.LockFollow(sourceAccountID, requestingAccount.ID)
+	defer unlock()
+
 	follow, err := p.state.DB.AcceptFollowRequest(ctx, sourceAccountID, requestingAccount.ID)
 	if err != nil {
 		return nil, gtserror.NewErrorNotFound(err)
@@ -54,6 +57,9 @@ func (p *Processor) FollowRequestAccept(ctx context.Context, requestingAccount *
 
 // FollowRequestReject handles the rejection of a follow request from the sourceAccountID to the requestingAccount (the currently authorized account).
 func (p *Processor) FollowRequestReject(ctx context.Context, requestingAccount *gtsmodel.Account, sourceAccountID string) (*apimodel.Relationship, gtserror.WithCode) {
+	unlock := p.state.LockFollow(sourceAccountID, requestingAccount.ID)
+	defer unlock()
+
 	followRequest, err := p.state.DB.GetFollowRequest(ctx, sourceAccountID, requestingAccount.ID)
 	if err != nil {
 		return nil, gtserror.NewErrorNotFound(err)

@@ -25,10 +25,19 @@ type Follow struct {
 	CreatedAt       time.Time `bun:"type:timestamptz,nullzero,notnull,default:current_timestamp"` // when was item created
 	UpdatedAt       time.Time `bun:"type:timestamptz,nullzero,notnull,default:current_timestamp"` // when was item last updated
 	URI             string    `bun:",notnull,nullzero,unique"`                                    // ActivityPub uri of this follow.
+	AlternateURIs   []string  `bun:",type:jsonb"`                                                 // Additional inbound Follow IDs for this relationship.
 	AccountID       string    `bun:"type:CHAR(26),unique:srctarget,notnull,nullzero"`             // Who does this follow originate from?
 	Account         *Account  `bun:"rel:belongs-to"`                                              // Account corresponding to accountID
 	TargetAccountID string    `bun:"type:CHAR(26),unique:srctarget,notnull,nullzero"`             // Who is the target of this follow ?
 	TargetAccount   *Account  `bun:"rel:belongs-to"`                                              // Account corresponding to targetAccountID
 	ShowReblogs     *bool     `bun:",nullzero,notnull,default:true"`                              // Does this follow also want to see reblogs and not just posts?
 	Notify          *bool     `bun:",nullzero,notnull,default:false"`                             // does the following account want to be notified when the followed account posts?
+}
+
+// LatestActivityURI returns the last distinct Follow ID sent by the peer.
+func (f *Follow) LatestActivityURI() string {
+	if n := len(f.AlternateURIs); n > 0 {
+		return f.AlternateURIs[n-1]
+	}
+	return f.URI
 }

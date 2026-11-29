@@ -539,6 +539,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestReject() {
 		URI:             originAccount.URI + "/follows/01FGRYAVAWWPP926J175QGM0WV",
 		Notify:          util.Ptr(false),
 	}
+	followReq.AlternateURIs = []string{followReq.URI + "/repeat"}
 	if err := testStructs.State.DB.Put(ctx, followReq); err != nil {
 		suite.FailNow(err.Error())
 	}
@@ -581,6 +582,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestReject() {
 		if t := raw["type"].(string); t != "Reject" {
 			suite.FailNow("", "expected Reject, got %s", t)
 		}
+		suite.Equal(followReq.AlternateURIs[0], raw["object"].(map[string]any)["id"])
 
 		return true
 	}) {
@@ -706,6 +708,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestUnlocked() {
 		URI:             originAccount.URI + "/follows/01FGRYAVAWWPP926J175QGM0WV",
 		Notify:          util.Ptr(false),
 	}
+	followReq.AlternateURIs = []string{followReq.URI + "/repeat"}
 	if err := testStructs.State.DB.Put(ctx, followReq); err != nil {
 		suite.FailNow(err.Error())
 	}
@@ -748,6 +751,7 @@ func (suite *FromFediAPITestSuite) TestProcessFollowRequestUnlocked() {
 		if t := raw["type"].(string); t != "Accept" {
 			suite.FailNow("", "expected Accept, got %s", t)
 		}
+		suite.Equal(followReq.AlternateURIs[0], raw["object"].(map[string]any)["id"])
 
 		return true
 	}) {

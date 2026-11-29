@@ -235,6 +235,7 @@ func (r *relationshipDB) AcceptFollowRequest(ctx context.Context, sourceAccountI
 		TargetAccountID: targetAccountID,
 		TargetAccount:   followReq.TargetAccount,
 		URI:             followReq.URI,
+		AlternateURIs:   followReq.AlternateURIs,
 		ShowReblogs:     followReq.ShowReblogs,
 		Notify:          followReq.Notify,
 	}
@@ -243,7 +244,9 @@ func (r *relationshipDB) AcceptFollowRequest(ctx context.Context, sourceAccountI
 	if err := r.insertFollow(ctx, follow, func(tx bun.Tx) error {
 		_, err := tx.NewInsert().
 			Model(follow).
-			On("CONFLICT (?,?) DO UPDATE set ? = ?", bun.Ident("account_id"), bun.Ident("target_account_id"), bun.Ident("uri"), follow.URI).
+			On("CONFLICT (?,?) DO UPDATE", bun.Ident("account_id"), bun.Ident("target_account_id")).
+			Set("uri = EXCLUDED.uri").
+			Set("alternate_uris = EXCLUDED.alternate_uris").
 			Exec(ctx)
 		return err
 	}); err != nil {

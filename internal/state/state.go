@@ -78,6 +78,11 @@ type State struct {
 	_ nocopy
 }
 
+// LockFollow serializes incoming Follow, approval and Undo for one pair.
+func (s *State) LockFollow(sourceID, targetID string) func() {
+	return s.ProcessingLocks.Lock("follow:" + sourceID + ":" + targetID)
+}
+
 // nocopy when embedded will signal linter to
 // error on pass-by-value of parent struct.
 type nocopy struct{}
