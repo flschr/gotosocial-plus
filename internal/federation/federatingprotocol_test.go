@@ -289,7 +289,7 @@ func (suite *FederatingProtocolTestSuite) TestInboxRetriesDuringHandshake() {
 	suite.Require().NoError(err)
 	signature, digest, date := testrig.GetSignatureForActivity(follow, sender.PublicKeyURI, sender.PrivateKey, inboxURI)
 
-	post := func() *httptest.ResponseRecorder {
+	post := func() (http.Header, error) {
 		req := httptest.NewRequest(http.MethodPost, receiver.InboxURI, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/activity+json")
 		req.Header.Set("Signature", signature)
@@ -303,9 +303,8 @@ func (suite *FederatingProtocolTestSuite) TestInboxRetriesDuringHandshake() {
 
 		rec := httptest.NewRecorder()
 		handled, err := suite.federator.FederatingActor().PostInboxScheme(reqctx, rec, req, inboxURI.Scheme)
-		suite.Require().NoError(err)
-		suite.True(handled)
-		return rec
+		suite.Equal(err == nil, handled)
+		return rec.Header(), err
 	}
 
 	suite.Require().NoError(suite.state.DB.DeleteAccount(ctx, sender.ID))
@@ -314,9 +313,11 @@ func (suite *FederatingProtocolTestSuite) TestInboxRetriesDuringHandshake() {
 		if req.URL.String() == sender.URI && !duringHandshake {
 			duringHandshake = true
 			suite.True(suite.federator.Handshaking(receiver.Username, actorURI))
-			rec := post()
-			suite.Equal(http.StatusServiceUnavailable, rec.Code)
-			suite.Equal("10", rec.Header().Get("Retry-After"))
+			header, err := post()
+			coded := errorsv2.AsV2[gtserror.WithCode](err)
+			suite.Require().NotNil(coded)
+			suite.Equal(http.StatusServiceUnavailable, coded.Code())
+			suite.Equal("10", header.Get("Retry-After"))
 			seen, err := suite.federator.FederatingDB().Exists(ctx, activityURI)
 			suite.Require().NoError(err)
 			suite.False(seen)
@@ -332,9 +333,9 @@ func (suite *FederatingProtocolTestSuite) TestInboxRetriesDuringHandshake() {
 	_, err = suite.state.DB.GetFollowRequest(ctx, resolved.ID, receiver.ID)
 	suite.ErrorIs(err, db.ErrNoEntries)
 
-	rec := post()
-	suite.Equal(http.StatusAccepted, rec.Code)
-	suite.Empty(rec.Header().Get("Retry-After"))
+	header, err := post()
+	suite.Require().NoError(err)
+	suite.Empty(header.Get("Retry-After"))
 	req, err := suite.state.DB.GetFollowRequest(ctx, resolved.ID, receiver.ID)
 	suite.Require().NoError(err)
 	suite.Equal(activityURI.String(), req.URI)

@@ -168,10 +168,9 @@ func (f *federatingActor) PostInboxScheme(ctx context.Context, w http.ResponseWr
 		err := gtserror.Newf("error authenticating post inbox: %w", err)
 		return false, gtserror.NewErrorInternalError(err)
 
-	// AuthenticatePostInbox already responded. A handshake
-	// asks the sender to retry, a gone actor needs no work.
+	// AuthenticatePostInbox already responded for a gone actor.
 	case !didAuthentication:
-		log.Debug(ctx, "requesting account is gone or we're still handshaking with it, ignoring inbox post")
+		log.Debug(ctx, "requesting account is gone, ignoring inbox post")
 		return true, nil
 
 	// No problem.

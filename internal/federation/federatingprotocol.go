@@ -225,8 +225,7 @@ func (f *Federator) AuthenticatePostInbox(ctx context.Context, w http.ResponseWr
 		// The key owner is still being resolved. Let the sender
 		// retry through the normal authentication path.
 		w.Header().Set("Retry-After", "10")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return ctx, false, nil
+		return ctx, false, gtserror.NewfWithCode(http.StatusServiceUnavailable, "remote actor handshake in progress")
 	}
 
 	// We have everything we need now, set the requesting
