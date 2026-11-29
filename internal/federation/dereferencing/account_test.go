@@ -361,10 +361,6 @@ func (suite *AccountTestSuite) TestDereferenceRemoteAccountWithUnexpectedKeyChan
 	ctx, cncl := context.WithCancel(suite.T().Context())
 	defer cncl()
 
-	// Note: upstream behaviour (rotation refused) is kept behind a switch.
-	dereferencing.AcceptRotatedKeysOnFetch = false
-	defer func() { dereferencing.AcceptRotatedKeysOnFetch = true }()
-
 	fetchingAcc := suite.testAccounts["local_account_1"]
 	remoteURI := "https://turnip.farm/users/turniplover6969"
 
@@ -398,42 +394,6 @@ func (suite *AccountTestSuite) TestDereferenceRemoteAccountWithUnexpectedKeyChan
 		nil,
 	)
 	suite.Equal(err.Error(), fmt.Sprintf("RefreshAccount: enrichAccount: account %s pubkey has changed (key rotation required?)", remoteURI))
-}
-
-// fedibench interop lab, finding 2: a key changed at the actor's own origin is a
-// rotation (e.g. the remote was reinstalled) and is accepted on a fresh fetch.
-func (suite *AccountTestSuite) TestDereferenceRemoteAccountKeyRotationAccepted() {
-	ctx, cncl := context.WithCancel(suite.T().Context())
-	defer cncl()
-
-	fetchingAcc := suite.testAccounts["local_account_1"]
-	remoteURI := "https://turnip.farm/users/turniplover6969"
-
-	remoteAcc, _, err := suite.dereferencer.GetAccountByURI(ctx,
-		fetchingAcc.Username,
-		testrig.URLMustParse(remoteURI),
-		false,
-	)
-	suite.NoError(err)
-	suite.NotNil(remoteAcc)
-
-	remoteAcc.FetchedAt = time.Time{}
-	err = suite.state.DB.UpdateAccount(ctx, remoteAcc, "fetched_at")
-	suite.NoError(err)
-
-	newKeyURI := fetchingAcc.PublicKeyURI + ".rotated"
-	remotePerson := suite.client.TestRemotePeople[remoteURI]
-	setPublicKey(remotePerson, remoteURI, newKeyURI, fetchingAcc.PublicKey)
-
-	updated, _, err := suite.dereferencer.RefreshAccount(ctx,
-		fetchingAcc.Username,
-		remoteAcc,
-		nil,
-		nil,
-	)
-	suite.NoError(err)
-	suite.Equal(newKeyURI, updated.PublicKeyURI)
-	suite.True(updated.PublicKey.Equal(fetchingAcc.PublicKey))
 }
 
 func (suite *AccountTestSuite) TestDereferenceRemoteAccountWithExpectedKeyChange() {

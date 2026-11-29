@@ -26,7 +26,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	"code.superseriousbusiness.org/activity/streams"
@@ -39,7 +38,6 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/id"
-	"code.superseriousbusiness.org/gotosocial/internal/util"
 	"code.superseriousbusiness.org/httpsig"
 	"codeberg.org/gruf/go-kv/v2"
 )
@@ -176,28 +174,8 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 	}
 
 	// Attempt to verify auth with both fetched and cached keys.
-	verified := verifyAuth(&l, verifier, pubKeyAuth.CachedPubKey) ||
-		verifyAuth(&l, verifier, pubKeyAuth.FetchedPubKey)
-
-	if !verified && !isLocal &&
-		pubKeyAuth.Owner != nil &&
-		pubKeyAuth.FetchedPubKey == nil {
-		// fedibench interop lab, finding 2: the remote rotated its key
-		// under the same key id (reinstall, key rotation). Upstream
-		// only re-fetched keys marked expired, so every request from
-		// the peer failed forever. Refresh the owner (at most once per
-		// KeyRefreshInterval per account: no fetch amplification
-		// from forged signatures) and try once more with its new key.
-		if owner := f.refreshKeyOwner(ctx, requestedUser, pubKeyAuth.Owner); owner != nil &&
-			!owner.PublicKey.Equal(pubKeyAuth.CachedPubKey) {
-			l.Infof("public key of %s changed; retrying verification with the refreshed key", owner.URI)
-			pubKeyAuth.Owner = owner
-			pubKeyAuth.FetchedPubKey = owner.PublicKey
-			verified = verifyAuth(&l, verifier, owner.PublicKey)
-		}
-	}
-
-	if !verified {
+	if !verifyAuth(&l, verifier, pubKeyAuth.CachedPubKey) &&
+		!verifyAuth(&l, verifier, pubKeyAuth.FetchedPubKey) {
 
 		const format = "authentication NOT PASSED for public key %s; tried algorithms %+v; signature value was '%s'"
 		text := fmt.Sprintf(format, pubKeyIDStr, signingAlgorithms, signature)
@@ -240,17 +218,6 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 		// Catch a possible (but very rare) race condition where
 		// we've fetched a key, then fetched the Actor who owns the
 		// key, but the Key of the Actor has changed in the meantime.
-		//
-		// fedibench interop lab, finding 2: far more often the stored
-		// owner is simply stale (the remote rotated keys, e.g. after a
-		// reinstall, and the key id changed with it). Refresh the owner
-		// once (rate-limited by the Fresh window) before giving up.
-		if !pubKeyAuth.Owner.PublicKey.Equal(pubKeyAuth.FetchedPubKey) {
-			if owner := f.refreshKeyOwner(ctx, requestedUser, pubKeyAuth.Owner); owner != nil &&
-				owner.PublicKey.Equal(pubKeyAuth.FetchedPubKey) {
-				pubKeyAuth.Owner = owner
-			}
-		}
 		if !pubKeyAuth.Owner.PublicKey.Equal(pubKeyAuth.FetchedPubKey) {
 			err := gtserror.Newf(
 				"key mismatch: fetched key %s does not match pubkey of fetched Actor %s",
@@ -744,69 +711,3 @@ func verifyAuth(
 
 	return false
 }
-
-// refreshKeyOwner re-dereferences the remote owner of a public key whose
-// stored copy no longer verifies (fedibench interop lab, finding 2).
-//
-// At most one refresh per account per KeyRefreshInterval: concurrent
-// requests wait for the refresh in flight, later ones within the interval
-// reuse its result (a peer often sends several signed requests at once; the
-// ones that lost the race must not get a 401 for a key that is being, or
-// has just been, fetched). Forged signatures therefore cause at most one
-// outgoing fetch per interval per account. Returns nil if the refresh failed.
-func (f *Federator) refreshKeyOwner(ctx context.Context, requestedUser string, owner *gtsmodel.Account) *gtsmodel.Account {
-	for {
-		now := time.Now()
-		if v, ok := keyRefreshes.Load(owner.URI); ok {
-			kr := v.(*keyRefresh)
-			if now.Sub(kr.at) < KeyRefreshInterval {
-				select {
-				case <-kr.done:
-					return kr.account
-				case <-ctx.Done():
-					return nil
-				}
-			}
-
-			// Stale entry: try to take over.
-			next := &keyRefresh{at: now, done: make(chan struct{})}
-			if keyRefreshes.CompareAndSwap(owner.URI, v, next) {
-				return f.doRefreshKeyOwner(ctx, requestedUser, owner, next)
-			}
-			continue
-		}
-
-		next := &keyRefresh{at: now, done: make(chan struct{})}
-		if _, loaded := keyRefreshes.LoadOrStore(owner.URI, next); !loaded {
-			return f.doRefreshKeyOwner(ctx, requestedUser, owner, next)
-		}
-	}
-}
-
-func (f *Federator) doRefreshKeyOwner(ctx context.Context, requestedUser string, owner *gtsmodel.Account, kr *keyRefresh) *gtsmodel.Account {
-	defer close(kr.done)
-	refreshed, _, err := f.RefreshAccount(ctx, requestedUser, owner, nil, util.Ptr(time.Duration(0)))
-	if err != nil {
-		log.Warnf(ctx, "could not refresh public key owner %s: %v", owner.URI, err)
-		return nil
-	}
-	kr.account = refreshed
-	return refreshed
-}
-
-// KeyRefreshInterval is how often (at most) the owner of a public key that
-// failed verification is re-fetched, per remote account . It bounds
-// both outgoing fetches caused by bad signatures and how long a peer that
-// rotated its keys (e.g. reinstalled) stays locked out.
-var KeyRefreshInterval = time.Minute
-
-// keyRefresh is one key-owner refresh (in flight until done is closed).
-type keyRefresh struct {
-	at      time.Time
-	done    chan struct{}
-	account *gtsmodel.Account // set before done is closed; nil if it failed
-}
-
-// keyRefreshes: account URI -> latest *keyRefresh . Tiny entries, one
-// per remote actor that ever failed verification with a cached key.
-var keyRefreshes sync.Map

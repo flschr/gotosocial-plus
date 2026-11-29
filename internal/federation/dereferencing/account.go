@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"strings"
 	"time"
 
 	"code.superseriousbusiness.org/activity/pub"
@@ -35,7 +34,6 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/media"
-	"code.superseriousbusiness.org/gotosocial/internal/transport"
 	"code.superseriousbusiness.org/gotosocial/internal/util"
 	errorsv2 "codeberg.org/gruf/go-errors/v2"
 )
@@ -69,16 +67,9 @@ func accountFresh(
 	}
 
 	if account.IsInstance() &&
-		!account.IsNew() &&
-		window == nil {
-		// Existing instance account, default
-		// window: no need for refresh. An explicit
-		// window (e.g. a key that no longer
-		// verifies; fedibench interop lab, finding 2)
-		// may refresh it like any other account:
-		// upstream never refreshed instance actors,
-		// so a reinstalled peer's instance actor
-		// was rejected forever.
+		!account.IsNew() {
+		// Existing instance account.
+		// No need for refresh.
 		return true
 	}
 
@@ -914,15 +905,6 @@ func (d *Dereferencer) enrichAccount(
 			latestAcc.CreatedAt = now
 		}
 
-		// fedibench interop lab, finding 2: the acct may still be
-		// held by an older actor of a reinstalled / recreated remote
-		// (same username@domain, new actor URI). Upstream failed the
-		// insert forever ("after race: no rows"). Release the acct if,
-		// and only if, webfinger confirms the new actor for it.
-		if err := d.releaseReplacedAcct(ctx, tsport, latestAcc); err != nil {
-			return nil, nil, err
-		}
-
 		// This is new, put it in the database.
 		err := d.state.DB.PutAccount(ctx, latestAcc)
 		if err != nil {
@@ -1460,42 +1442,5 @@ outerLoop:
 		}
 	}
 
-	return nil
-}
-
-// releaseReplacedAcct handles a new remote actor whose username@domain is
-// still held by another stored account with a different actor URI
-// (fedibench interop lab, finding 2). If webfinger for username@domain now
-// points at the new actor, the old account is renamed out of the way
-// ("<username>_replaced_<id>"): its statuses and relationships stay where
-// they are, but it no longer blocks the acct. Otherwise nothing changes and
-// the insert fails as before.
-func (d *Dereferencer) releaseReplacedAcct(ctx context.Context, tsport transport.Transport, latest *gtsmodel.Account) error {
-	if latest.Username == "" || latest.Domain == "" {
-		return nil
-	}
-
-	old, err := d.state.DB.GetAccountByUsernameDomain(gtscontext.SetBarebones(ctx), latest.Username, latest.Domain)
-	if err != nil && !errors.Is(err, db.ErrNoEntries) {
-		return gtserror.Newf("db error checking acct %s@%s: %w", latest.Username, latest.Domain, err)
-	}
-	if old == nil || old.URI == latest.URI {
-		return nil
-	}
-
-	// Webfinger is the authority on which actor holds an acct.
-	_, _, fingered, err := d.fingerRemoteAccount(ctx, tsport, latest.Username, latest.Domain)
-	if err != nil || fingered == nil || fingered.String() != latest.URI {
-		log.Warnf(ctx, "acct %s@%s is held by %s; new actor %s not confirmed by webfinger (%v): keeping the old one",
-			latest.Username, latest.Domain, old.URI, latest.URI, err)
-		return nil
-	}
-
-	log.Infof(ctx, "acct %s@%s moved from replaced actor %s to %s (remote reinstalled or account recreated)",
-		latest.Username, latest.Domain, old.URI, latest.URI)
-	old.Username = old.Username + "_replaced_" + strings.ToLower(old.ID)
-	if err := d.state.DB.UpdateAccount(ctx, old, "username"); err != nil {
-		return gtserror.Newf("db error releasing acct of replaced account %s: %w", old.URI, err)
-	}
 	return nil
 }

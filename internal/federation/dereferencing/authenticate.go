@@ -47,24 +47,8 @@ func verifyAccountKeysOnUpdate(existing, latest *gtsmodel.Account, now time.Time
 		return true
 	}
 
-	// Upstream: the only time that an account key change
-	// is permitted is when it is marked as expired.
-	if !existing.PublicKeyExpiresAt.IsZero() &&
-		existing.PublicKeyExpiresAt.Before(now) {
-		return true
-	}
-
-	// fedibench interop lab, finding 2: this model was dereferenced by
-	// us, over HTTPS, from the actor's own origin (enrichAccount checks
-	// that every URI shares one host). That origin is the authority for
-	// its keys; a changed key there is a rotation (reinstall, key
-	// compromise recovery), as Mastodon also accepts. Refusing it left
-	// a reinstalled peer unable to talk to us until an admin expired
-	// the key by hand.
-	return AcceptRotatedKeysOnFetch
+	// The only time that an account key change is
+	// permitted is when it is marked as expired.
+	return !existing.PublicKeyExpiresAt.IsZero() &&
+		existing.PublicKeyExpiresAt.Before(now)
 }
-
-// AcceptRotatedKeysOnFetch lets a fresh dereference of a remote account
-// from its own origin replace a stored public key . Set to false
-// to restore upstream behaviour (key change only after manual expiry).
-var AcceptRotatedKeysOnFetch = true
