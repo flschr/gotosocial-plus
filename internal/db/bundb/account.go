@@ -19,6 +19,7 @@ package bundb
 
 import (
 	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -750,20 +751,61 @@ func (a *accountDB) PutAccount(ctx context.Context, account *gtsmodel.Account) e
 		// as the cache does not attempt a mutex lock until AFTER hook.
 		//
 		return a.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-			// create links between this account and any emojis it uses
-			for _, i := range account.EmojiIDs {
-				if _, err := tx.NewInsert().Model(&gtsmodel.AccountToEmoji{
-					AccountID: account.ID,
-					EmojiID:   i,
-				}).Exec(ctx); err != nil {
-					return err
-				}
-			}
-
-			// insert the account
-			_, err := tx.NewInsert().Model(account).Exec(ctx)
-			return err
+			return insertAccount(ctx, tx, account)
 		})
+	})
+}
+
+func insertAccount(ctx context.Context, tx bun.Tx, account *gtsmodel.Account) error {
+	for _, emojiID := range account.EmojiIDs {
+		if _, err := tx.NewInsert().Model(&gtsmodel.AccountToEmoji{
+			AccountID: account.ID,
+			EmojiID:   emojiID,
+		}).Exec(ctx); err != nil {
+			return err
+		}
+	}
+	_, err := tx.NewInsert().Model(account).Exec(ctx)
+	return err
+}
+
+func (a *accountDB) ReplaceRemoteAccountHandle(ctx context.Context, previous, replacement *gtsmodel.Account) error {
+	if previous.IsLocal() || previous.IsSuspended() || previous.URI == replacement.URI ||
+		previous.ID == replacement.ID || previous.Domain != replacement.Domain ||
+		!strings.EqualFold(previous.Username, replacement.Username) {
+		return gtserror.New("invalid remote account handle replacement")
+	}
+
+	return a.state.Caches.DB.Account.Store(replacement, func() error {
+		err := a.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			now := time.Now()
+			archivedUsername := "_replaced_" + strings.ToLower(previous.ID)
+			result, err := tx.NewUpdate().Model((*gtsmodel.Account)(nil)).
+				Set("username = ?", archivedUsername).
+				Set("handle_replaced_at = ?", now).
+				Set("updated_at = ?", now).
+				Where("id = ?", previous.ID).
+				Where("uri = ?", previous.URI).
+				Where("username = ?", previous.Username).
+				Where("domain = ?", previous.Domain).
+				Where("handle_replaced_at IS NULL AND suspended_at IS NULL").
+				Exec(ctx)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return db.ErrAlreadyExists
+			}
+			return insertAccount(ctx, tx, replacement)
+		})
+		if err == nil {
+			a.state.Caches.DB.Account.Invalidate("ID", previous.ID)
+		}
+		return err
 	})
 }
 
@@ -810,6 +852,44 @@ func (a *accountDB) UpdateAccount(ctx context.Context, account *gtsmodel.Account
 			return err
 		})
 	})
+}
+
+func (a *accountDB) RotateRemoteAccountKey(ctx context.Context, previous *gtsmodel.Account, keyID string, key *rsa.PublicKey) (*gtsmodel.Account, error) {
+	var current gtsmodel.Account
+	if err := a.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		query := tx.NewSelect().Model(&current).Where("id = ?", previous.ID)
+		if tx.Dialect().Name() == dialect.PG {
+			query = query.For("UPDATE")
+		}
+		// SQLite transactions already begin in immediate-lock mode.
+		if err := query.Scan(ctx); err != nil {
+			return err
+		}
+		if current.IsLocal() || current.IsSuspended() || !current.HandleReplacedAt.IsZero() ||
+			current.URI != previous.URI ||
+			current.PublicKeyURI != previous.PublicKeyURI ||
+			!current.PublicKey.Equal(previous.PublicKey) ||
+			current.PubKeyExpired() != previous.PubKeyExpired() ||
+			current.PublicKeyExpiresAt.IsZero() != previous.PublicKeyExpiresAt.IsZero() {
+			return db.ErrNoEntries
+		}
+
+		current.PublicKey = key
+		current.PublicKeyURI = keyID
+		current.PublicKeyExpiresAt = time.Time{}
+		current.UpdatedAt = time.Now()
+		_, err := tx.NewUpdate().Model(&current).
+			Column("public_key", "public_key_uri", "public_key_expires_at", "updated_at").
+			WherePK().Exec(ctx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+
+	a.state.Caches.DB.Account.Invalidate("ID", current.ID)
+	a.state.Caches.DB.Account.Invalidate("PublicKeyURI", previous.PublicKeyURI)
+	a.state.Caches.DB.Account.Invalidate("PublicKeyURI", keyID)
+	return &current, nil
 }
 
 func (a *accountDB) DeleteAccount(ctx context.Context, id string) error {

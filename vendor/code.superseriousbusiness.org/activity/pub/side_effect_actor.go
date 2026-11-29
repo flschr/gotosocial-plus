@@ -809,12 +809,12 @@ func (a *SideEffectActor) prepare(
 			return nil, err
 		}
 
-		if len(gotInboxes) == 0 {
-			// No hit(s).
+		if gotInboxes == nil {
+			// The database does not know this IRI.
 			continue
 		}
 
-		// We have one or more hits.
+		// The database resolved this IRI, possibly to no inboxes.
 		inboxes = append(inboxes, gotInboxes...)
 
 		// Mark this actor or collection as deref'd.

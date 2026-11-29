@@ -284,6 +284,7 @@ func (t *Timeline[T, PK]) Insert(values ...T) int {
 	for _, value := range with_keys {
 		last = t.store_one(last, value)
 	}
+	t.publish_bounds()
 
 	// Get func ptrs.
 	invalid := t.invalid
@@ -339,6 +340,7 @@ func (t *Timeline[T, PK]) Invalidate(index *Index, keys ...Key) {
 			t.delete(t_item)
 		})
 	}
+	t.publish_bounds()
 
 	// Get func ptrs.
 	invalid := t.invalid
@@ -586,10 +588,6 @@ func (t *Timeline[T, PK]) Trim(max int, dir Direction) {
 			bottom := t.list.tail
 			if bottom == nil {
 
-				// Zero head + tail primary keys.
-				atomic.StorePointer(&t.headPK, nil)
-				atomic.StorePointer(&t.tailPK, nil)
-
 				// reached
 				// end.
 				break
@@ -609,10 +607,6 @@ func (t *Timeline[T, PK]) Trim(max int, dir Direction) {
 			top := t.list.head
 			if top == nil {
 
-				// Zero head + tail primary keys.
-				atomic.StorePointer(&t.headPK, nil)
-				atomic.StorePointer(&t.tailPK, nil)
-
 				// reached
 				// end.
 				break
@@ -623,6 +617,7 @@ func (t *Timeline[T, PK]) Trim(max int, dir Direction) {
 			t.delete(item)
 		}
 	}
+	t.publish_bounds()
 
 	// Compact index data stores.
 	for _, idx := range t.indices {
@@ -1058,15 +1053,6 @@ func (t *Timeline[T, PK]) store_one(last *list_elem, value value_with_pk[T, PK])
 	goto indexing
 
 indexing:
-	// Set new head / tail
-	// primary key values.
-	switch last {
-	case t.list.head:
-		atomic.StorePointer(&t.headPK, value.kptr)
-	case t.list.tail:
-		atomic.StorePointer(&t.tailPK, value.kptr)
-	}
-
 	// Append already-extracted
 	// primary key to 0th index.
 	_ = idx0.add(key, i_item)
@@ -1103,6 +1089,20 @@ indexing:
 	// Done with bufs.
 	free_buffer(buf)
 	return last
+}
+
+// publish_bounds mirrors the v0.9.20 timeline bounds fix while keeping
+// v0.9.18 initialization behavior. Call with the timeline mutex held.
+func (t *Timeline[T, PK]) publish_bounds() {
+	var head, tail unsafe.Pointer
+	if elem := t.list.head; elem != nil {
+		head = (*timeline_item)(elem.data).pk
+	}
+	if elem := t.list.tail; elem != nil {
+		tail = (*timeline_item)(elem.data).pk
+	}
+	atomic.StorePointer(&t.headPK, head)
+	atomic.StorePointer(&t.tailPK, tail)
 }
 
 func (t *Timeline[T, PK]) delete(i *timeline_item) {

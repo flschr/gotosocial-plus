@@ -651,13 +651,43 @@ func (p *fediAPI) UpdatePollVote(ctx context.Context, fMsg *messages.FromFediAPI
 }
 
 func (p *fediAPI) CreateFollowReq(ctx context.Context, fMsg *messages.FromFediAPI) error {
+	// fedibench interop lab, finding 4: a repeated Follow from an
+	// account that already follows us; re-send the Accept only.
+	if follow, ok := fMsg.GTSModel.(*gtsmodel.Follow); ok {
+		unlock := p.state.LockFollow(follow.AccountID, follow.TargetAccountID)
+		defer unlock()
+		current, err := p.state.DB.GetFollowByID(gtscontext.SetBarebones(ctx), follow.ID)
+		if errors.Is(err, db.ErrNoEntries) {
+			return nil // The relationship was undone before delivery.
+		}
+		if err != nil {
+			return gtserror.Newf("error loading follow: %w", err)
+		}
+		if current.AccountID != follow.AccountID || current.TargetAccountID != follow.TargetAccountID {
+			return gtserror.New("queued follow response no longer matches the relationship")
+		}
+		if err := p.federate.AcceptFollow(ctx, follow); err != nil {
+			log.Errorf(ctx, "error re-federating follow accept: %v", err)
+		}
+		return nil
+	}
+
 	followReq, ok := fMsg.GTSModel.(*gtsmodel.FollowRequest)
 	if !ok {
 		return gtserror.Newf("%T not parseable as *gtsmodel.FollowRequest", fMsg.GTSModel)
 	}
 
-	if err := p.state.DB.PopulateFollowRequest(ctx, followReq); err != nil {
-		return gtserror.Newf("error populating follow request: %w", err)
+	unlock := p.state.LockFollow(followReq.AccountID, followReq.TargetAccountID)
+	defer unlock()
+
+	// Reload to get alternate activity IDs and avoid acting on a
+	// request that was already approved, rejected, or undone.
+	followReq, err := p.state.DB.GetFollowRequestByID(ctx, followReq.ID)
+	if errors.Is(err, db.ErrNoEntries) {
+		return nil
+	}
+	if err != nil {
+		return gtserror.Newf("error loading follow request: %w", err)
 	}
 
 	// Figure out what we should do with this follow request.
@@ -1832,6 +1862,23 @@ func (p *fediAPI) UndoFollow(ctx context.Context, fMsg *messages.FromFediAPI) er
 	follow, ok := fMsg.GTSModel.(*gtsmodel.Follow)
 	if !ok {
 		return gtserror.Newf("%T not parseable as *gtsmodel.Follow", fMsg.GTSModel)
+	}
+
+	unlock := p.state.LockFollow(follow.AccountID, follow.TargetAccountID)
+	defer unlock()
+
+	// By the time this worker runs the peer may have followed again.
+	// Keep notifications and timeline state for that new relationship.
+	following, err := p.state.DB.IsFollowing(ctx, follow.AccountID, follow.TargetAccountID)
+	if err != nil {
+		return gtserror.Newf("db error checking current follow: %w", err)
+	}
+	pending, err := p.state.DB.IsFollowRequested(ctx, follow.AccountID, follow.TargetAccountID)
+	if err != nil {
+		return gtserror.Newf("db error checking current follow request: %w", err)
+	}
+	if following || pending {
+		return nil
 	}
 
 	// Clear any notifications that were

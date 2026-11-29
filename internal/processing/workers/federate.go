@@ -784,7 +784,9 @@ func (f *federate) AcceptFollow(ctx context.Context, follow *gtsmodel.Follow) er
 	}
 
 	// Recreate the ActivityStreams Follow.
-	asFollow, err := f.converter.FollowToAS(ctx, follow)
+	responseFollow := *follow
+	responseFollow.URI = follow.LatestActivityURI()
+	asFollow, err := f.converter.FollowToAS(ctx, &responseFollow)
 	if err != nil {
 		return gtserror.Newf("error converting follow to AS: %w", err)
 	}
@@ -862,7 +864,9 @@ func (f *federate) RejectFollow(ctx context.Context, follow *gtsmodel.Follow) er
 	}
 
 	// Recreate the ActivityStreams Follow.
-	asFollow, err := f.converter.FollowToAS(ctx, follow)
+	responseFollow := *follow
+	responseFollow.URI = follow.LatestActivityURI()
+	asFollow, err := f.converter.FollowToAS(ctx, &responseFollow)
 	if err != nil {
 		return gtserror.Newf("error converting follow to AS: %w", err)
 	}

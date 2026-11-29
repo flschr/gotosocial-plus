@@ -64,10 +64,8 @@ func (f *DB) SetInbox(c context.Context, inbox vocab.ActivityStreamsOrderedColle
 // This allows your server to skip remote dereferencing of iris
 // in order to speed up message delivery, if desired.
 //
-// It is acceptable to just return nil or an empty slice for the inboxIRIs,
-// if you don't know the inbox iri, or you don't wish to use this feature.
-// In this case, the library will attempt to resolve inboxes of the iri
-// by remote dereferencing instead.
+// A nil slice allows remote dereferencing. A non-nil empty slice
+// means the recipient is known but has no eligible inbox.
 //
 // If the input iri is the iri of an Actor, then the inbox for the actor
 // should be returned as a single-entry slice.
@@ -94,10 +92,14 @@ func (f *DB) InboxesForIRI(c context.Context, iri *url.URL) (inboxIRIs []*url.UR
 			return nil, fmt.Errorf("couldn't get followers of local account %s: %s", localAccountUsername, err)
 		}
 
+		inboxIRIs = make([]*url.URL, 0, len(follows))
 		for _, follow := range follows {
 			if follow.Account == nil {
 				// No account exists for this follow,
 				// for some reason. Just skip it.
+				continue
+			}
+			if !follow.Account.HandleReplacedAt.IsZero() {
 				continue
 			}
 
@@ -120,6 +122,9 @@ func (f *DB) InboxesForIRI(c context.Context, iri *url.URL) (inboxIRIs []*url.UR
 
 	// check if this is just an account IRI...
 	if account, err := f.state.DB.GetAccountByURI(c, iri.String()); err == nil {
+		if !account.HandleReplacedAt.IsZero() {
+			return []*url.URL{}, nil
+		}
 		// deliver to a shared inbox if we have that option
 		var inbox string
 		if config.GetInstanceDeliverToSharedInboxes() && account.SharedInboxURI != nil && *account.SharedInboxURI != "" {

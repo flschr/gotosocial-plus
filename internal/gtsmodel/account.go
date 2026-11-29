@@ -50,6 +50,9 @@ type Account struct {
 	// dereferenced by this GoToSocial instance.
 	FetchedAt time.Time `bun:"type:timestamptz,nullzero"`
 
+	// HandleReplacedAt records that this remote actor's old handle now resolves to another actor.
+	HandleReplacedAt time.Time `bun:"type:timestamptz,nullzero"`
+
 	// Username of the account.
 	//
 	// Corresponds to AS `preferredUsername` prop, which gives
