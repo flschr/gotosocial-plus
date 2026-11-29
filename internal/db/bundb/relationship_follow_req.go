@@ -281,6 +281,8 @@ func (r *relationshipDB) AcceptFollowRequest(ctx context.Context, sourceAccountI
 	}
 
 	r.state.Caches.DB.Follow.Invalidate("ID", follow.ID)
+	r.state.Caches.DB.Follow.Invalidate("AccountID,TargetAccountID", sourceAccountID, targetAccountID)
+	r.state.Caches.DB.Follow.Invalidate("URI", follow.URI)
 	r.state.Caches.OnInvalidateFollow(&follow)
 	r.state.Caches.DB.FollowRequest.Invalidate("ID", followReq.ID)
 	r.state.Caches.OnInvalidateFollowRequest(followReq)
@@ -295,7 +297,7 @@ func (r *relationshipDB) RejectFollowRequest(ctx context.Context, sourceAccountI
 	if err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewDelete().Model(&pending).
 			Where("account_id = ? AND target_account_id = ?", sourceAccountID, targetAccountID).
-			Returning("id", "account_id", "target_account_id").Exec(ctx); err != nil &&
+			Returning("id, account_id, target_account_id").Exec(ctx); err != nil &&
 			!errors.Is(err, db.ErrNoEntries) {
 			return err
 		}
