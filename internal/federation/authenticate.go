@@ -215,6 +215,10 @@ func (f *Federator) AuthenticateFederatedRequest(ctx context.Context, requestedU
 			return nil, keyOwnerFetchError(err, pubKeyAuth.OwnerURI)
 		}
 
+		if !pubKeyAuth.Owner.HandleReplacedAt.IsZero() {
+			return nil, gtserror.NewErrorUnauthorized(gtserror.New("remote actor has been replaced"))
+		}
+
 		// Catch a possible (but very rare) race condition where
 		// we've fetched a key, then fetched the Actor who owns the
 		// key, but the Key of the Actor has changed in the meantime.
@@ -316,6 +320,9 @@ func (f *Federator) derefPubKeyDBOnly(
 		// We don't have this
 		// account stored (yet).
 		return nil, nil
+	}
+	if !owner.HandleReplacedAt.IsZero() {
+		return nil, gtserror.NewErrorUnauthorized(gtserror.New("remote actor has been replaced"))
 	}
 
 	// Parse owner account URI as URL obj.

@@ -19,7 +19,10 @@ package federatingdb_test
 
 import (
 	"testing"
+	"time"
 
+	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
+	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/testrig"
 	"github.com/stretchr/testify/suite"
 )
@@ -84,4 +87,28 @@ func (suite *InboxTestSuite) TestInboxesForAccountIRIWithSharedInbox() {
 
 func TestInboxTestSuite(t *testing.T) {
 	suite.Run(t, &InboxTestSuite{})
+}
+
+func (suite *InboxTestSuite) TestReplacedActorHasNoDeliveryInbox() {
+	ctx := suite.T().Context()
+	local := suite.testAccounts["local_account_1"]
+	retired := *suite.testAccounts["remote_account_1"]
+	retired.HandleReplacedAt = time.Now()
+	suite.Require().NoError(suite.db.UpdateAccount(ctx, &retired, "handle_replaced_at"))
+	suite.Require().NoError(suite.db.PutFollow(ctx, &gtsmodel.Follow{
+		ID: id.NewULID(), URI: retired.URI + "/follows/archived",
+		AccountID: retired.ID, TargetAccountID: local.ID,
+	}))
+
+	inboxes, err := suite.federatingDB.InboxesForIRI(ctx, testrig.URLMustParse(retired.URI))
+	suite.Require().NoError(err)
+	suite.NotNil(inboxes, "a known actor must suppress remote re-resolution")
+	suite.Empty(inboxes)
+
+	inboxes, err = suite.federatingDB.InboxesForIRI(ctx, testrig.URLMustParse(local.FollowersURI))
+	suite.Require().NoError(err)
+	suite.Len(inboxes, 2, "the stored retired follow no longer participates in fan-out")
+	suite.Require().NoError(suite.db.UpdateAccount(ctx, &retired, "handle_replaced_at"))
+	_, err = suite.db.GetFollow(ctx, retired.ID, local.ID)
+	suite.NoError(err, "the historical relationship is preserved")
 }
