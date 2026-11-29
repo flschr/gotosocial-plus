@@ -27,7 +27,9 @@ import (
 	"net/url"
 	"testing"
 
+	"code.superseriousbusiness.org/activity/streams"
 	"code.superseriousbusiness.org/gotosocial/internal/ap"
+	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
 	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
@@ -264,6 +266,78 @@ func (suite *FederatingProtocolTestSuite) TestAuthenticatePostInbox() {
 	suite.True(authed)
 	suite.Equal([]byte{}, resp)
 	suite.Equal(http.StatusOK, code)
+}
+
+func (suite *FederatingProtocolTestSuite) TestInboxRetriesDuringHandshake() {
+	ctx := suite.T().Context()
+	sender := suite.testAccounts["remote_account_1"]
+	receiver := suite.testAccounts["local_account_2"]
+	actorURI := testrig.URLMustParse(sender.URI)
+	inboxURI := testrig.URLMustParse(receiver.InboxURI)
+	activityURI := testrig.URLMustParse(sender.URI + "/follows/handshake-test")
+
+	follow := streams.NewActivityStreamsFollow()
+	ap.SetJSONLDId(follow, activityURI)
+	ap.AppendActorIRIs(follow, actorURI)
+	object := streams.NewActivityStreamsObjectProperty()
+	object.AppendIRI(testrig.URLMustParse(receiver.URI))
+	follow.SetActivityStreamsObject(object)
+
+	raw, err := ap.Serialize(follow)
+	suite.Require().NoError(err)
+	body, err := json.Marshal(raw)
+	suite.Require().NoError(err)
+	signature, digest, date := testrig.GetSignatureForActivity(follow, sender.PublicKeyURI, sender.PrivateKey, inboxURI)
+
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, receiver.InboxURI, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/activity+json")
+		req.Header.Set("Signature", signature)
+		req.Header.Set("Digest", digest)
+		req.Header.Set("Date", date)
+		verifier, err := httpsig.NewVerifier(req)
+		suite.Require().NoError(err)
+		reqctx := gtscontext.SetHTTPSignatureVerifier(ctx, verifier)
+		reqctx = gtscontext.SetHTTPSignature(reqctx, signature)
+		reqctx = gtscontext.SetHTTPSignaturePubKeyID(reqctx, testrig.URLMustParse(verifier.KeyId()))
+
+		rec := httptest.NewRecorder()
+		handled, err := suite.federator.FederatingActor().PostInboxScheme(reqctx, rec, req, inboxURI.Scheme)
+		suite.Require().NoError(err)
+		suite.True(handled)
+		return rec
+	}
+
+	suite.Require().NoError(suite.state.DB.DeleteAccount(ctx, sender.ID))
+	duringHandshake := false
+	client := testrig.NewMockHTTPClient(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == sender.URI && !duringHandshake {
+			duringHandshake = true
+			suite.True(suite.federator.Handshaking(receiver.Username, actorURI))
+			rec := post()
+			suite.Equal(http.StatusServiceUnavailable, rec.Code)
+			suite.Equal("10", rec.Header().Get("Retry-After"))
+			seen, err := suite.federator.FederatingDB().Exists(ctx, activityURI)
+			suite.Require().NoError(err)
+			suite.False(seen)
+		}
+		return suite.httpClient.Do(req)
+	}, "../../testrig/media")
+	transport := testrig.NewTestTransportController(&suite.state, client)
+	suite.federator = testrig.NewTestFederator(&suite.state, transport, testrig.NewTestMediaManager(&suite.state))
+
+	resolved, _, err := suite.federator.GetAccountByURI(ctx, receiver.Username, actorURI, false)
+	suite.Require().NoError(err)
+	suite.Require().True(duringHandshake)
+	_, err = suite.state.DB.GetFollowRequest(ctx, resolved.ID, receiver.ID)
+	suite.ErrorIs(err, db.ErrNoEntries)
+
+	rec := post()
+	suite.Equal(http.StatusAccepted, rec.Code)
+	suite.Empty(rec.Header().Get("Retry-After"))
+	req, err := suite.state.DB.GetFollowRequest(ctx, resolved.ID, receiver.ID)
+	suite.Require().NoError(err)
+	suite.Equal(activityURI.String(), req.URI)
 }
 
 func (suite *FederatingProtocolTestSuite) TestAuthenticatePostInboxKeyExpired() {

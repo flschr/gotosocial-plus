@@ -168,15 +168,8 @@ func (f *federatingActor) PostInboxScheme(ctx context.Context, w http.ResponseWr
 		err := gtserror.Newf("error authenticating post inbox: %w", err)
 		return false, gtserror.NewErrorInternalError(err)
 
-	// If we got no error but we didn't do auth,
-	// this means we were either still handshaking
-	// during auth (very rare) or more likely the
-	// remote account was marked as gone/deleted
-	// so we couldn't even get their key to verify.
-	//
-	// If this is so, we know we've already handled any
-	// necessary deletes, and AuthenticatePostInbox
-	// will have written 202 Accepted, so we can bail.
+	// AuthenticatePostInbox already responded. A handshake
+	// asks the sender to retry, a gone actor needs no work.
 	case !didAuthentication:
 		log.Debug(ctx, "requesting account is gone or we're still handshaking with it, ignoring inbox post")
 		return true, nil
