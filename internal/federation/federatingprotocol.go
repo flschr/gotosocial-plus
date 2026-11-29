@@ -222,11 +222,10 @@ func (f *Federator) AuthenticatePostInbox(ctx context.Context, w http.ResponseWr
 	}
 
 	if pubKeyAuth.Handshaking {
-		// There is a mutal handshake occurring between us and
-		// the owner URI. Return 202 and leave as we can't do
-		// much else until the handshake procedure has finished.
-		w.WriteHeader(http.StatusAccepted)
-		return ctx, false, nil
+		// The key owner is still being resolved. Let the sender
+		// retry through the normal authentication path.
+		w.Header().Set("Retry-After", "10")
+		return ctx, false, gtserror.NewfWithCode(http.StatusServiceUnavailable, "remote actor handshake in progress")
 	}
 
 	// We have everything we need now, set the requesting
