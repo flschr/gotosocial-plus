@@ -140,6 +140,7 @@ jobs:
             ./internal/config \
             ./internal/db/bundb \
             ./internal/db/bundb/migrations \
+            ./internal/federation \
             ./internal/federation/dereferencing \
             ./internal/federation/federatingdb \
             ./internal/filter/interaction \
