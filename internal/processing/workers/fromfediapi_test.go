@@ -994,6 +994,25 @@ func (suite *FromFediAPITestSuite) TestUndoFollow() {
 	}) {
 		suite.FailNow("timed out waiting for notif to be removed")
 	}
+
+	// A delayed duplicate job must leave a new request's notification alone.
+	replacement := &gtsmodel.FollowRequest{
+		ID:              "01FGRYAVAWWPP926J175QGM0WV",
+		AccountID:       requestingAcct.ID,
+		TargetAccountID: receivingAcct.ID,
+		URI:             follow.URI + "/new-request",
+	}
+	suite.Require().NoError(testStructs.State.DB.PutFollowRequest(ctx, replacement))
+	suite.Require().NoError(testStructs.State.DB.PutNotification(ctx, notif))
+	suite.Require().NoError(testStructs.Processor.Workers().ProcessFromFediAPI(ctx, &messages.FromFediAPI{
+		APObjectType:   ap.ActivityFollow,
+		APActivityType: ap.ActivityUndo,
+		GTSModel:       follow,
+		Receiving:      receivingAcct,
+		Requesting:     requestingAcct,
+	}))
+	_, err = testStructs.State.DB.GetNotificationByID(gtscontext.SetBarebones(ctx), notif.ID)
+	suite.NoError(err)
 }
 
 func (suite *FromFediAPITestSuite) TestUpdateNote() {
