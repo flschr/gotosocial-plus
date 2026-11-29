@@ -27,33 +27,29 @@ func (q *QueueCtx[T]) PopBack(ctx context.Context) (T, bool) {
 // PushFront pushes values to front of queue.
 func (q *QueueCtx[T]) PushFront(values ...T) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-	buf := new_buffer()
 	for i := range values {
-		item := q.index(buf, values[i])
+		item := q.index(values[i])
 		q.queue.push_front(&item.elem)
 	}
-	free_buffer(buf)
 	if q.ch != nil {
 		close(q.ch)
 		q.ch = nil
 	}
+	q.mutex.Unlock()
 }
 
 // PushBack pushes values to back of queue.
 func (q *QueueCtx[T]) PushBack(values ...T) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-	buf := new_buffer()
 	for i := range values {
-		item := q.index(buf, values[i])
+		item := q.index(values[i])
 		q.queue.push_back(&item.elem)
 	}
-	free_buffer(buf)
 	if q.ch != nil {
 		close(q.ch)
 		q.ch = nil
 	}
+	q.mutex.Unlock()
 }
 
 // Wait returns a ptr to the current ctx channel,
@@ -93,10 +89,8 @@ func (q *QueueCtx[T]) pop(ctx context.Context, next func() *list_elem) (T, bool)
 		panic("nil ctx")
 	}
 
-	// Acquire lock w/ safe unlock,
-	// note the wrapping function.
-	unlock := q.mutex.SafeLock()
-	defer func() { unlock() }()
+	// Acquire lock.
+	q.mutex.Lock()
 
 	var elem *list_elem
 
@@ -116,9 +110,8 @@ func (q *QueueCtx[T]) pop(ctx context.Context, next func() *list_elem) (T, bool)
 		// ch pointer.
 		ch := q.ch
 
-		// Done w/
-		// lock.
-		unlock()
+		// Unlock queue.
+		q.mutex.Unlock()
 
 		select {
 		// Ctx cancelled.
@@ -130,8 +123,8 @@ func (q *QueueCtx[T]) pop(ctx context.Context, next func() *list_elem) (T, bool)
 		case <-ch:
 		}
 
-		// Reacquire the mutex lock.
-		unlock = q.mutex.SafeLock()
+		// Relock queue.
+		q.mutex.Lock()
 	}
 
 	// Cast the indexed item from elem.
@@ -146,9 +139,8 @@ func (q *QueueCtx[T]) pop(ctx context.Context, next func() *list_elem) (T, bool)
 	// Get func ptrs.
 	pop := q.Queue.pop
 
-	// Done w/
-	// lock.
-	unlock()
+	// Done with lock.
+	q.mutex.Unlock()
 
 	if pop != nil {
 		// Pass to

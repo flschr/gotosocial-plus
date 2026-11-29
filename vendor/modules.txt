@@ -279,7 +279,7 @@ codeberg.org/gruf/go-list
 # codeberg.org/gruf/go-longdur v0.1.3
 ## explicit; go 1.20
 codeberg.org/gruf/go-longdur
-# codeberg.org/gruf/go-mangler/v2 v2.0.12
+# codeberg.org/gruf/go-mangler/v2 v2.0.10
 ## explicit; go 1.24.6
 codeberg.org/gruf/go-mangler/v2
 # codeberg.org/gruf/go-maps v1.0.4
@@ -311,7 +311,7 @@ codeberg.org/gruf/go-storage/internal
 codeberg.org/gruf/go-storage/memory
 codeberg.org/gruf/go-storage/s3
 codeberg.org/gruf/go-storage/s3/cache
-# codeberg.org/gruf/go-structr v0.9.20
+# codeberg.org/gruf/go-structr v0.9.18
 ## explicit; go 1.24.6
 codeberg.org/gruf/go-structr
 # codeberg.org/gruf/go-xunsafe v0.0.0-20260820215719-ea52483480e5
@@ -407,13 +407,6 @@ github.com/bytedance/sonic/loader/internal/abi
 github.com/bytedance/sonic/loader/internal/iasm/expr
 github.com/bytedance/sonic/loader/internal/iasm/x86_64
 github.com/bytedance/sonic/loader/internal/rt
-# github.com/cayleygraph/quad v1.3.0
-## explicit; go 1.21
-github.com/cayleygraph/quad
-github.com/cayleygraph/quad/nquads
-github.com/cayleygraph/quad/voc
-github.com/cayleygraph/quad/voc/schema
-github.com/cayleygraph/quad/voc/xsd
 # github.com/cenkalti/backoff/v5 v5.0.3
 ## explicit; go 1.23
 github.com/cenkalti/backoff/v5
@@ -880,16 +873,16 @@ github.com/pkg/errors
 # github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 ## explicit
 github.com/pmezard/go-difflib/difflib
-# github.com/pquerna/cachecontrol v0.2.0
-## explicit; go 1.16
-github.com/pquerna/cachecontrol
-github.com/pquerna/cachecontrol/cacheobject
 # github.com/pquerna/otp v1.5.0
 ## explicit; go 1.12
 github.com/pquerna/otp
 github.com/pquerna/otp/hotp
 github.com/pquerna/otp/internal
 github.com/pquerna/otp/totp
+# github.com/pquerna/cachecontrol v0.2.0
+## explicit
+github.com/pquerna/cachecontrol
+github.com/pquerna/cachecontrol/cacheobject
 # github.com/prometheus/client_golang v1.23.2
 ## explicit; go 1.23.0
 github.com/prometheus/client_golang/internal/github.com/golang/gddo/httputil
@@ -1638,3 +1631,10 @@ modernc.org/sqlite/vtab
 mvdan.cc/xurls/v2
 # modernc.org/sqlite => gitlab.com/NyaaaWhatsUpDoc/sqlite v1.53.0-concurrency-workaround
 # github.com/gin-gonic/gin => codeberg.org/superseriousbusiness/gin v1.11.0-array-binding-fix-2
+# github.com/cayleygraph/quad v1.3.0
+## explicit; go 1.21
+github.com/cayleygraph/quad
+github.com/cayleygraph/quad/nquads
+github.com/cayleygraph/quad/voc
+github.com/cayleygraph/quad/voc/schema
+github.com/cayleygraph/quad/voc/xsd

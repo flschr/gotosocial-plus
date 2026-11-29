@@ -32,17 +32,20 @@ func iterArrayType(t xunsafe.TypeIter) Mangler {
 		return fn
 	default:
 		return func(buf []byte, ptr unsafe.Pointer) []byte {
-			var offset uintptr
-			for range n {
+			for i := 0; i < n; i++ {
 				// Mangle data at array index.
-				eptr := unsafe.Add(ptr, offset)
+				offset := esz * uintptr(i)
+				eptr := add(ptr, offset)
 				buf = fn(buf, eptr)
 				buf = append(buf, ',')
-				offset += esz
 			}
 
-			// Drop final comma.
-			return buf[:len(buf)-1]
+			if n > 0 {
+				// Drop final comma.
+				buf = buf[:len(buf)-1]
+			}
+
+			return buf
 		}
 	}
 }

@@ -1,9 +1,8 @@
 package structr
 
 import (
+	"sync"
 	"unsafe"
-
-	"codeberg.org/gruf/go-byteutil"
 )
 
 // QueueConfig defines config vars
@@ -27,7 +26,8 @@ type QueueConfig[StructType any] struct {
 type Queue[StructType any] struct {
 
 	// hook functions.
-	pop func(StructType)
+	copy func(StructType) StructType
+	pop  func(StructType)
 
 	// main underlying
 	// struct item queue.
@@ -41,7 +41,7 @@ type Queue[StructType any] struct {
 	// - Queue{}.queue
 	// - Index{}.data
 	// - Queue{} hook fns
-	mutex mutex
+	mutex sync.Mutex
 }
 
 // Init initializes the queue with given configuration
@@ -53,30 +53,22 @@ func (q *Queue[T]) Init(config QueueConfig[T]) {
 		panic("no indices provided")
 	}
 
-	// Acquire lock.
+	// Safely copy over
+	// provided config.
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
-
-	// Ensure not setup.
-	if q.indices != nil {
-		panic("already initialized")
-	}
-
-	// Prepare each of configured struct indices.
 	q.indices = make([]Index, len(config.Indices))
 	for i, cfg := range config.Indices {
 		q.indices[i].ptr = unsafe.Pointer(q)
 		q.indices[i].init(t, cfg, 0)
 	}
-
-	// Copy functions.
 	q.pop = config.Pop
 }
 
 // Index selects index with given name from queue, else panics.
 func (q *Queue[T]) Index(name string) *Index {
-	for i := range q.indices {
-		if q.indices[i].name == name {
+	for i, idx := range q.indices {
+		if idx.name == name {
 			return &(q.indices[i])
 		}
 	}
@@ -125,9 +117,8 @@ func (q *Queue[T]) Pop(index *Index, keys ...Key) []T {
 		panic("invalid index for queue")
 	}
 
-	// Acquire lock w/ safe unlock.
-	unlock := q.mutex.SafeLock()
-	defer unlock()
+	// Acquire lock.
+	q.mutex.Lock()
 
 	// Preallocate expected ret slice.
 	values := make([]T, 0, len(keys))
@@ -149,9 +140,8 @@ func (q *Queue[T]) Pop(index *Index, keys ...Key) []T {
 	// Get func ptrs.
 	pop := q.pop
 
-	// Done w/
-	// lock.
-	unlock()
+	// Done with lock.
+	q.mutex.Unlock()
 
 	if pop != nil {
 		// Pass all popped values
@@ -167,56 +157,52 @@ func (q *Queue[T]) Pop(index *Index, keys ...Key) []T {
 // PushFront pushes values to front of queue.
 func (q *Queue[T]) PushFront(values ...T) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-	buf := new_buffer()
 	for i := range values {
-		item := q.index(buf, values[i])
+		item := q.index(values[i])
 		q.queue.push_front(&item.elem)
 	}
-	free_buffer(buf)
+	q.mutex.Unlock()
 }
 
 // PushBack pushes values to back of queue.
 func (q *Queue[T]) PushBack(values ...T) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-	buf := new_buffer()
 	for i := range values {
-		item := q.index(buf, values[i])
+		item := q.index(values[i])
 		q.queue.push_back(&item.elem)
 	}
-	free_buffer(buf)
+	q.mutex.Unlock()
 }
 
 // MoveFront attempts to move values indexed under any of keys to the front of the queue.
 func (q *Queue[T]) MoveFront(index *Index, keys ...Key) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
 	for i := range keys {
 		index.get(keys[i].key, func(item *indexed_item) {
 			q.queue.move_front(&item.elem)
 		})
 	}
+	q.mutex.Unlock()
 }
 
 // MoveBack attempts to move values indexed under any of keys to the back of the queue.
 func (q *Queue[T]) MoveBack(index *Index, keys ...Key) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
 	for i := range keys {
 		index.get(keys[i].key, func(item *indexed_item) {
 			q.queue.move_back(&item.elem)
 		})
 	}
+	q.mutex.Unlock()
 }
 
 // Count returns how many values are indexed under any of keys.
 func (q *Queue[T]) Count(index *Index, keys ...Key) (n int) {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
 	for i := range keys {
 		index.get(keys[i].key, func(*indexed_item) { n++ })
 	}
+	q.mutex.Unlock()
 	return
 }
 
@@ -251,9 +237,8 @@ func (q *Queue[T]) pop_n(n int, next func() *list_elem) []T {
 		panic("nil fn")
 	}
 
-	// Acquire lock w/ safe unlock.
-	unlock := q.mutex.SafeLock()
-	defer unlock()
+	// Acquire lock.
+	q.mutex.Lock()
 
 	// Preallocate ret slice.
 	values := make([]T, 0, n)
@@ -284,9 +269,8 @@ func (q *Queue[T]) pop_n(n int, next func() *list_elem) []T {
 	// Get func ptrs.
 	pop := q.pop
 
-	// Done w/
-	// lock.
-	unlock()
+	// Done with lock.
+	q.mutex.Unlock()
 
 	if pop != nil {
 		// Pass all popped values
@@ -299,7 +283,7 @@ func (q *Queue[T]) pop_n(n int, next func() *list_elem) []T {
 	return values
 }
 
-func (q *Queue[T]) index(buf *byteutil.Buffer, value T) *indexed_item {
+func (q *Queue[T]) index(value T) *indexed_item {
 	item := new_indexed_item()
 	if cap(item.indexed) < len(q.indices) {
 
@@ -311,21 +295,22 @@ func (q *Queue[T]) index(buf *byteutil.Buffer, value T) *indexed_item {
 	// Set item value.
 	item.data = value
 
-	// Get pointer to value data.
+	// Get ptr to value data.
 	ptr := unsafe.Pointer(&value)
-	for i := range q.indices {
 
+	// Acquire key buf.
+	buf := new_buffer()
+
+	for i := range q.indices {
 		// Get current index ptr.
 		idx := &(q.indices[i])
 
-		// Calculate key for this index
-		// for this value by extracting
-		// its struct fields and mangling.
-		key := idx.extract_key(buf, ptr)
-		if key == "" {
+		// Extract fields comprising index key.
+		parts := extract_fields(ptr, idx.fields)
 
-			// zero value field
-			// w/ !AllowZero.
+		// Calculate index key.
+		key := idx.key(buf, parts)
+		if key == "" {
 			continue
 		}
 
@@ -340,6 +325,9 @@ func (q *Queue[T]) index(buf *byteutil.Buffer, value T) *indexed_item {
 		}
 	}
 
+	// Done with buf.
+	free_buffer(buf)
+
 	return item
 }
 
@@ -350,15 +338,14 @@ func (q *Queue[T]) delete(i *indexed_item) {
 		i.indexed[len(i.indexed)-1] = nil
 		i.indexed = i.indexed[:len(i.indexed)-1]
 
-		// Delete entry from
-		// its storing index.
-		entry.delete_self()
+		// Get entry's index.
+		index := entry.index
 
-		// Check index load factor.
-		entry.index.data.Compact()
+		// Drop this index_entry.
+		index.delete_entry(entry)
 
-		// Free entry to pool.
-		free_index_entry(entry)
+		// Compact index map.
+		index.data.Compact()
 	}
 
 	// Drop from queue list.

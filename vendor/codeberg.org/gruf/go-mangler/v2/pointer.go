@@ -11,7 +11,8 @@ import (
 // and formatting the given pointer type currently in TypeIter{}.
 // note this will fetch a sub-Mangler for resulting value type.
 func derefPointerType(t xunsafe.TypeIter) Mangler {
-	var derefs uint8
+	var derefs int8
+	var indirects uint64
 	vt := t
 
 	// Iteratively dereference pointer types.
@@ -21,18 +22,17 @@ func derefPointerType(t xunsafe.TypeIter) Mangler {
 		// perform a derefence, otherwise we just skip over
 		// and increase the dereference indicator, i.e. '1'.
 		if vt.Indirect() {
-
-			// Once we overflow our uint8 w/ derefs
-			// don't bother. This is getting absurd.
-			if d := derefs + 1; d < derefs {
-				return nil
-			} else {
-				derefs = d
-			}
+			indirects |= (1 << derefs)
 		}
+		derefs++
 
 		// Get next elem type.
 		vt = vt.PointerElem()
+	}
+
+	// Ensure this is a reasonable number of derefs.
+	if derefs > 4*int8(unsafe.Sizeof(indirects)) {
+		return nil
 	}
 
 	// Get value mangler.
@@ -42,26 +42,32 @@ func derefPointerType(t xunsafe.TypeIter) Mangler {
 	}
 
 	return func(buf []byte, ptr unsafe.Pointer) []byte {
-		var i uint8
+		for i := int8(0); i < derefs; i++ {
+			switch {
+			case indirects&(1<<i) == 0:
+				// No dereference needed.
+				buf = append(buf, '1')
 
-		for ; i < derefs; i++ {
-			if ptr == nil {
-				break
+			case ptr == nil:
+				// Nil value, return here.
+				buf = append(buf, '0')
+				return buf
+
+			default:
+				// Further deref ptr.
+				buf = append(buf, '1')
+				ptr = *(*unsafe.Pointer)(ptr)
 			}
-
-			// Further dereference ptr.
-			ptr = *(*unsafe.Pointer)(ptr)
 		}
 
-		// Dereference count.
-		buf = append(buf, i)
-
-		// Final check.
 		if ptr == nil {
+			// Final nil val check.
+			buf = append(buf, '0')
 			return buf
 		}
 
-		// Mangle deref'd.
+		// Mangle fully deref'd.
+		buf = append(buf, '1')
 		buf = fn(buf, ptr)
 		return buf
 	}

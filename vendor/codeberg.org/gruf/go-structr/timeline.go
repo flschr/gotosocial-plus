@@ -6,10 +6,10 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
-	"codeberg.org/gruf/go-byteutil"
 	"codeberg.org/gruf/go-mempool"
 )
 
@@ -92,7 +92,7 @@ type Timeline[StructType any, PK cmp.Ordered] struct {
 	// protective mutex, guards:
 	// - Timeline{}.*
 	// - Index{}.data
-	mutex mutex
+	mutex sync.Mutex
 }
 
 // Init initializes the timeline with given configuration
@@ -119,14 +119,10 @@ func (t *Timeline[T, PK]) Init(config TimelineConfig[T, PK]) {
 		panic("primary key field path and generic parameter type do not match")
 	}
 
-	// Acquire lock.
+	// Safely copy over
+	// provided config.
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-
-	// Ensure not setup.
-	if t.indices != nil {
-		panic("already initialized")
-	}
 
 	// The first index is created from PKey,
 	// other indices are created as expected.
@@ -145,15 +141,15 @@ func (t *Timeline[T, PK]) Init(config TimelineConfig[T, PK]) {
 		offsets: field.offsets,
 	}
 
-	// Copy over functions.
+	// Copy over remaining.
 	t.copy = config.Copy
 	t.invalid = config.Invalidate
 }
 
 // Index selects index with given name from timeline, else panics.
 func (t *Timeline[T, PK]) Index(name string) *Index {
-	for i := range t.indices {
-		if t.indices[i].name == name {
+	for i, idx := range t.indices {
+		if idx.name == name {
 			return &(t.indices[i])
 		}
 	}
@@ -183,10 +179,10 @@ func (t *Timeline[T, PK]) Select(min, max *PK, length *int, dir Direction) (valu
 
 	// Acquire lock.
 	t.mutex.Lock()
-	defer t.mutex.Unlock()
 
 	// Check init'd.
 	if t.copy == nil {
+		t.mutex.Unlock()
 		panic("not initialized")
 	}
 
@@ -194,6 +190,7 @@ func (t *Timeline[T, PK]) Select(min, max *PK, length *int, dir Direction) (valu
 	case Asc:
 		// Verify args.
 		if min == nil {
+			t.mutex.Unlock()
 			panic("min must be provided when selecting asc")
 		}
 
@@ -203,12 +200,16 @@ func (t *Timeline[T, PK]) Select(min, max *PK, length *int, dir Direction) (valu
 	case Desc:
 		// Verify args.
 		if max == nil {
-			panic("max must be provided when selecting desc")
+			t.mutex.Unlock()
+			panic("max must be provided when selecting asc")
 		}
 
 		// Select determined values DESCENDING.
 		values = t.select_desc(min, *max, length)
 	}
+
+	// Done with lock.
+	t.mutex.Unlock()
 
 	return values
 }
@@ -217,19 +218,13 @@ func (t *Timeline[T, PK]) Select(min, max *PK, length *int, dir Direction) (valu
 // calling any set invalidate hook on each inserted value.
 // Returns current list length after performing inserts.
 func (t *Timeline[T, PK]) Insert(values ...T) int {
-	if len(values) < 1 {
-		return len(values)
-	}
 
-	// Acquire buffer.
-	buf := new_buffer()
-
-	// Acquire lock w/ safe unlock.
-	unlock := t.mutex.SafeLock()
-	defer unlock()
+	// Acquire lock.
+	t.mutex.Lock()
 
 	// Check init'd.
 	if t.copy == nil {
+		t.mutex.Unlock()
 		panic("not initialized")
 	}
 
@@ -239,12 +234,12 @@ func (t *Timeline[T, PK]) Insert(values ...T) int {
 		panic(assert("BCE"))
 	}
 
-	// Range provided values.
-	for i := range values {
+	// Range the provided values.
+	for i, value := range values {
 
 		// Create our own copy
 		// of value to work with.
-		value := t.copy(values[i])
+		value = t.copy(value)
 
 		// Take ptr to the value copy.
 		vptr := unsafe.Pointer(&value)
@@ -287,12 +282,9 @@ func (t *Timeline[T, PK]) Insert(values ...T) int {
 	// each time so we don't have to iter
 	// down from head on every single store.
 	for _, value := range with_keys {
-		last = t.store_one(buf, last, value)
+		last = t.store_one(last, value)
 	}
-
-	// Update head
-	// tail pkeys.
-	t.updatePKs()
+	t.publish_bounds()
 
 	// Get func ptrs.
 	invalid := t.invalid
@@ -301,12 +293,8 @@ func (t *Timeline[T, PK]) Insert(values ...T) int {
 	// insert to return.
 	len := t.list.len
 
-	// Done w/
-	// lock.
-	unlock()
-
-	// Done w/ buffer.
-	free_buffer(buf)
+	// Done with lock.
+	t.mutex.Unlock()
 
 	if invalid != nil {
 		// Pass all invalidated values
@@ -328,9 +316,8 @@ func (t *Timeline[T, PK]) Invalidate(index *Index, keys ...Key) {
 		panic("invalid index for timeline")
 	}
 
-	// Acquire lock w/ safe unlock.
-	unlock := t.mutex.SafeLock()
-	defer unlock()
+	// Acquire lock.
+	t.mutex.Lock()
 
 	// Preallocate expected ret slice.
 	values := make([]T, 0, len(keys))
@@ -353,17 +340,13 @@ func (t *Timeline[T, PK]) Invalidate(index *Index, keys ...Key) {
 			t.delete(t_item)
 		})
 	}
-
-	// Update head
-	// tail pkeys.
-	t.updatePKs()
+	t.publish_bounds()
 
 	// Get func ptrs.
 	invalid := t.invalid
 
-	// Done w/
-	// lock.
-	unlock()
+	// Done with lock.
+	t.mutex.Unlock()
 
 	if invalid != nil {
 		// Pass all invalidated values
@@ -517,16 +500,15 @@ func (t *Timeline[T, PK]) RangeKeys(index *Index, keys ...Key) func(yield func(T
 
 			// Iterate over values in index under key.
 			index.get(key.key, func(i *indexed_item) {
-				if !done {
-					// Cast to timeline_item type.
-					item := to_timeline_item(i)
 
-					// Create copy of item value.
-					value := t.copy(item.data.(T))
+				// Cast to timeline_item type.
+				item := to_timeline_item(i)
 
-					// Pass to yield func.
-					done = !yield(value)
-				}
+				// Create copy of item value.
+				value := t.copy(item.data.(T))
+
+				// Pass val to yield function.
+				done = done || !yield(value)
 			})
 
 			if done {
@@ -563,13 +545,12 @@ func (t *Timeline[T, PK]) RangeKeysUnsafe(index *Index, keys ...Key) func(yield 
 
 			// Iterate over values in index under key.
 			index.get(key.key, func(i *indexed_item) {
-				if !done {
-					// Cast to timeline_item type.
-					item := to_timeline_item(i)
 
-					// Pass to yield function.
-					done = !yield(item.data.(T))
-				}
+				// Cast to timeline_item type.
+				item := to_timeline_item(i)
+
+				// Pass value data to yield function.
+				done = done || !yield(item.data.(T))
 			})
 
 			if done {
@@ -585,17 +566,15 @@ func (t *Timeline[T, PK]) RangeKeysUnsafe(index *Index, keys ...Key) func(yield 
 // dir = Asc  : trims from the bottom-up.
 // dir = Desc : trims from the top-down.
 func (t *Timeline[T, PK]) Trim(max int, dir Direction) {
-
 	// Acquire lock.
 	t.mutex.Lock()
-	defer t.mutex.Unlock()
 
 	// Calculate number to drop.
 	diff := t.list.len - int(max)
 	if diff <= 0 {
 
-		// Trim not
-		// needed.
+		// Trim not needed.
+		t.mutex.Unlock()
 		return
 	}
 
@@ -638,15 +617,15 @@ func (t *Timeline[T, PK]) Trim(max int, dir Direction) {
 			t.delete(item)
 		}
 	}
-
-	// Update head
-	// tail pkeys.
-	t.updatePKs()
+	t.publish_bounds()
 
 	// Compact index data stores.
-	for i := range t.indices {
-		t.indices[i].data.Compact()
+	for _, idx := range t.indices {
+		(&idx).data.Compact()
 	}
+
+	// Done with lock.
+	t.mutex.Unlock()
 }
 
 // Clear empties the timeline by calling .TrimBottom(0, Down).
@@ -939,29 +918,11 @@ type value_with_pk[T any, PK comparable] struct {
 	vptr unsafe.Pointer // value copy ptr
 }
 
-func (t *Timeline[T, PK]) store_one(
-	// key generation buffer.
-	buf *byteutil.Buffer,
-
-	// last inserted item
-	// positino for multi
-	// item insert ops.
-	last *list_elem,
-
-	// inserted value with
-	// extracted primary key.
-	value value_with_pk[T, PK],
-) *list_elem {
+func (t *Timeline[T, PK]) store_one(last *list_elem, value value_with_pk[T, PK]) *list_elem {
 	// NOTE: the value passed here should
-	// already be a copy of the original,
-	// which means the headPK and tailPK
-	// values that are out-of-date (since
-	// they're not protected by the mutex)
-	// during insert operations are still
-	// safe as they're (mostly) immutable
-	// copies, bar Range.*Unsafe() funcs.
+	// already be a copy of the original.
 
-	// Allocate new index item.
+	// Alloc new index item.
 	t_item := new_timeline_item()
 	if cap(t_item.indexed) < len(t.indices) {
 
@@ -978,14 +939,16 @@ func (t *Timeline[T, PK]) store_one(
 	// the primary key index.
 	idx0 := (&t.indices[0])
 
+	// Acquire key buf.
+	buf := new_buffer()
+
 	// Calculate index key from already extracted
 	// primary key, checking for zero return value.
-	idx0.xptrs[0] = value.kptr
-	key := idx0.make_key(buf)
-	if key == "" {
-
-		// i.e. zero PK w/ !AllowZero
+	partptrs := []unsafe.Pointer{value.kptr}
+	key := idx0.key(buf, partptrs)
+	if key == "" { // i.e. (!allow_zero && pkey == zero)
 		free_timeline_item(t_item)
+		free_buffer(buf)
 		return last
 	}
 
@@ -1021,6 +984,7 @@ func (t *Timeline[T, PK]) store_one(
 		// Check (and drop) if pkey is a collision!
 		if value.k == headPK && is_unique(idx0.flags) {
 			free_timeline_item(t_item)
+			free_buffer(buf)
 			return t.list.head
 		}
 
@@ -1050,6 +1014,7 @@ func (t *Timeline[T, PK]) store_one(
 			// pkey is a collision!
 			if value.k == nextPK {
 				free_timeline_item(t_item)
+				free_buffer(buf)
 				return next
 			}
 
@@ -1098,14 +1063,13 @@ indexing:
 		// Get current index ptr.
 		idx := (&t.indices[i])
 
-		// Calculate key for this index
-		// for this value by extracting
-		// its struct fields and mangling.
-		key := idx.extract_key(buf, value.vptr)
-		if key == "" {
+		// Extract fields comprising index key from value.
+		parts := extract_fields(value.vptr, idx.fields)
 
-			// zero value field
-			// w/ !AllowZero.
+		// Calculate this index key,
+		// checking for zero values.
+		key := idx.key(buf, parts)
+		if key == "" {
 			continue
 		}
 
@@ -1117,11 +1081,28 @@ indexing:
 			// in this unique index. So
 			// drop new timeline item.
 			t.delete(t_item)
+			free_buffer(buf)
 			return last
 		}
 	}
 
+	// Done with bufs.
+	free_buffer(buf)
 	return last
+}
+
+// publish_bounds mirrors the v0.9.20 timeline bounds fix while keeping
+// v0.9.18 initialization behavior. Call with the timeline mutex held.
+func (t *Timeline[T, PK]) publish_bounds() {
+	var head, tail unsafe.Pointer
+	if elem := t.list.head; elem != nil {
+		head = (*timeline_item)(elem.data).pk
+	}
+	if elem := t.list.tail; elem != nil {
+		tail = (*timeline_item)(elem.data).pk
+	}
+	atomic.StorePointer(&t.headPK, head)
+	atomic.StorePointer(&t.tailPK, tail)
 }
 
 func (t *Timeline[T, PK]) delete(i *timeline_item) {
@@ -1131,15 +1112,11 @@ func (t *Timeline[T, PK]) delete(i *timeline_item) {
 		i.indexed[len(i.indexed)-1] = nil
 		i.indexed = i.indexed[:len(i.indexed)-1]
 
-		// Delete entry from
-		// its storing index.
-		entry.delete_self()
+		// Get entry's index.
+		index := entry.index
 
-		// Check index load factor.
-		entry.index.data.Compact()
-
-		// Free entry to pool.
-		free_index_entry(entry)
+		// Drop this index_entry.
+		index.delete_entry(entry)
 	}
 
 	// Drop from main list.
@@ -1147,22 +1124,6 @@ func (t *Timeline[T, PK]) delete(i *timeline_item) {
 
 	// Free unused item.
 	free_timeline_item(i)
-}
-
-func (t *Timeline[T, PK]) updatePKs() {
-	// Set head primary key.
-	if t.list.head != nil {
-		atomic.StorePointer(&t.headPK, (*timeline_item)(t.list.head.data).pk)
-	} else {
-		atomic.StorePointer(&t.headPK, nil)
-	}
-
-	// Set tail primary key.
-	if t.list.tail != nil {
-		atomic.StorePointer(&t.tailPK, (*timeline_item)(t.list.tail.data).pk)
-	} else {
-		atomic.StorePointer(&t.tailPK, nil)
-	}
 }
 
 type timeline_item struct {
