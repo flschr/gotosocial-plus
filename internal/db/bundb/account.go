@@ -815,41 +815,39 @@ func (a *accountDB) UpdateAccount(ctx context.Context, account *gtsmodel.Account
 
 func (a *accountDB) RotateRemoteAccountKey(ctx context.Context, previous *gtsmodel.Account, keyID string, key *rsa.PublicKey) (*gtsmodel.Account, error) {
 	var current gtsmodel.Account
-	if err := a.db.NewSelect().Model(&current).Where("id = ?", previous.ID).Scan(ctx); err != nil {
-		return nil, err
-	}
-	if current.IsLocal() || current.IsSuspended() ||
-		current.URI != previous.URI ||
-		current.PublicKeyURI != previous.PublicKeyURI ||
-		!current.PublicKey.Equal(previous.PublicKey) ||
-		!current.PublicKeyExpiresAt.Equal(previous.PublicKeyExpiresAt) {
-		return nil, db.ErrNoEntries
-	}
+	if err := a.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		query := tx.NewSelect().Model(&current).Where("id = ?", previous.ID)
+		if tx.Dialect().Name() == dialect.PG {
+			query = query.For("UPDATE")
+		}
+		// SQLite transactions already begin in immediate-lock mode.
+		if err := query.Scan(ctx); err != nil {
+			return err
+		}
+		if current.IsLocal() || current.IsSuspended() ||
+			current.URI != previous.URI ||
+			current.PublicKeyURI != previous.PublicKeyURI ||
+			!current.PublicKey.Equal(previous.PublicKey) ||
+			current.PubKeyExpired() != previous.PubKeyExpired() ||
+			current.PublicKeyExpiresAt.IsZero() != previous.PublicKeyExpiresAt.IsZero() {
+			return db.ErrNoEntries
+		}
 
-	updatedAt := current.UpdatedAt
-	current.PublicKey = key
-	current.PublicKeyURI = keyID
-	current.PublicKeyExpiresAt = time.Time{}
-	current.UpdatedAt = time.Now()
-	result, err := a.db.NewUpdate().Model(&current).
-		Column("public_key", "public_key_uri", "public_key_expires_at", "updated_at").
-		Where("id = ?", current.ID).
-		Where("uri = ?", current.URI).
-		Where("public_key_uri = ?", previous.PublicKeyURI).
-		Where("updated_at = ?", updatedAt).
-		Exec(ctx)
-	if err != nil {
+		current.PublicKey = key
+		current.PublicKeyURI = keyID
+		current.PublicKeyExpiresAt = time.Time{}
+		current.UpdatedAt = time.Now()
+		_, err := tx.NewUpdate().Model(&current).
+			Column("public_key", "public_key_uri", "public_key_expires_at", "updated_at").
+			WherePK().Exec(ctx)
+		return err
+	}); err != nil {
 		return nil, err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if changed != 1 {
-		return nil, db.ErrNoEntries
 	}
 
 	a.state.Caches.DB.Account.Invalidate("ID", current.ID)
+	a.state.Caches.DB.Account.Invalidate("PublicKeyURI", previous.PublicKeyURI)
+	a.state.Caches.DB.Account.Invalidate("PublicKeyURI", keyID)
 	return &current, nil
 }
 
