@@ -21,6 +21,7 @@ if [[ -r "${SOCIAL_MONITORING_CONFIG}" ]]; then
   # shellcheck source=/dev/null
   source "${SOCIAL_MONITORING_CONFIG}"
 fi
+readonly GTS_READINESS_URL="${GTS_READINESS_URL:-http://172.18.0.1:8080/readyz}"
 
 healthchecks_ping() {
   local url="${1:-}"
@@ -159,8 +160,13 @@ check_stack() {
   "${SYSTEMCTL_BIN}" is-active --quiet gotosocial.service || { diagnostic="GoToSocial service is not active."; return 1; }
   check_container caddy || return 1
   check_container pds || return 1
-  if ! "${CURL_BIN}" --fail --silent --show-error --max-time 15 https://social.fischr.org/api/v1/instance >/dev/null; then
-    diagnostic="GoToSocial API is not reachable."
+  local readiness_status
+  # Direct readiness tests the service and database from the private bridge IP.
+  # The public API and the public readiness route share the VPS's public quota.
+  if ! readiness_status="$("${CURL_BIN}" --silent --show-error --max-time 15 --noproxy '*' \
+      --output /dev/null --write-out '%{http_code}' "${GTS_READINESS_URL}")" \
+      || [[ "${readiness_status}" != 200 ]]; then
+    diagnostic="GoToSocial readiness failed (HTTP ${readiness_status:-000})."
     return 1
   fi
   if ! "${CURL_BIN}" --fail --silent --show-error --max-time 15 https://pds.fischr.org/xrpc/_health >/dev/null; then

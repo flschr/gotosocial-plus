@@ -31,7 +31,8 @@ printf '%s\n' \
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'printf '\''%s\n'\'' "$*" >>"${TEST_CURL_OUTPUT}"' \
-  '[[ -z "${FAIL_URL:-}" || "$*" != *"${FAIL_URL}"* ]]' >"${fake_curl}"
+  '[[ -z "${FAIL_URL:-}" || "$*" != *"${FAIL_URL}"* ]] || exit 1' \
+  'if [[ "$*" == *--write-out* ]]; then printf '\''%s'\'' "${READY_HTTP:-200}"; fi' >"${fake_curl}"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'printf '\''%s\n'\'' "$*" >>"${TEST_LOGGER_OUTPUT}"' \
@@ -80,6 +81,7 @@ run_check() {
   FAIL_CONTAINER="${FAIL_CONTAINER:-}" \
   UNHEALTHY_CONTAINER="${UNHEALTHY_CONTAINER:-}" \
   FAIL_URL="${FAIL_URL:-}" \
+  READY_HTTP="${READY_HTTP:-}" \
   FAIL_LOGGER="${FAIL_LOGGER:-}" \
   "${SCRIPT_DIR}/social-stack-health" 2>&1
 }
@@ -109,7 +111,8 @@ expect_direct_failure() {
 }
 
 run_check >/dev/null
-grep -F 'https://social.fischr.org/api/v1/instance' "${curl_output}" >/dev/null
+grep -F 'http://172.18.0.1:8080/readyz' "${curl_output}" >/dev/null
+! grep -F 'https://social.fischr.org/api/v1/instance' "${curl_output}" >/dev/null
 grep -F 'https://pds.fischr.org/xrpc/_health' "${curl_output}" >/dev/null
 grep -F 'https://example.invalid/stack-check' "${curl_output}" >/dev/null
 
@@ -133,7 +136,9 @@ FAIL_CONTAINER=caddy expect_failure "Could not inspect the caddy container."
 UNHEALTHY_CONTAINER=caddy expect_failure "caddy is not healthy"
 FAIL_CONTAINER=pds expect_failure "Could not inspect the pds container."
 UNHEALTHY_CONTAINER=pds expect_failure "pds is not healthy"
-FAIL_URL=social.fischr.org expect_failure "GoToSocial API is not reachable."
+FAIL_URL=172.18.0.1 expect_failure "GoToSocial readiness failed (HTTP 000)."
+READY_HTTP=429 expect_failure "GoToSocial readiness failed (HTTP 429)."
+READY_HTTP=503 expect_failure "GoToSocial readiness failed (HTTP 503)."
 FAIL_URL=pds.fischr.org expect_failure "Bluesky PDS API is not reachable."
 
 : >"${curl_output}"
