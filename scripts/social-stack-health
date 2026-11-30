@@ -10,12 +10,13 @@ readonly GTS_DATABASE="${GTS_DATABASE:-/srv/gotosocial/sqlite.db}"
 readonly BLUESKY_MAX_PENDING_MINUTES="${BLUESKY_MAX_PENDING_MINUTES:-15}"
 readonly BLUESKY_MAX_SYNC_MINUTES="${BLUESKY_MAX_SYNC_MINUTES:-10}"
 readonly BLUESKY_MAX_ERROR_MINUTES="${BLUESKY_MAX_ERROR_MINUTES:-10}"
-readonly BLUESKY_ERROR_STATE_FILE="${BLUESKY_ERROR_STATE_FILE:-/run/social-stack-health-bluesky-error-since}"
+readonly BLUESKY_ERROR_STATE_FILE="${BLUESKY_ERROR_STATE_FILE:-${RUNTIME_DIRECTORY:-/run/social-stack-health}/bluesky-error-since}"
 readonly CURL_BIN="${CURL_BIN:-/usr/bin/curl}"
 readonly LOGGER_BIN="${LOGGER_BIN:-/usr/bin/logger}"
 readonly SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-/usr/bin/systemctl}"
 readonly DOCKER_BIN="${DOCKER_BIN:-/usr/bin/docker}"
 readonly SLEEP_BIN="${SLEEP_BIN:-/usr/bin/sleep}"
+readonly SQLITE_BIN="${SQLITE_BIN:-/usr/bin/sqlite3}"
 
 if [[ -r "${SOCIAL_MONITORING_CONFIG}" ]]; then
   # shellcheck source=/dev/null
@@ -68,9 +69,23 @@ check_container() {
   fi
 }
 
+read_bluesky_snapshot() {
+  local query="$1" attempt result
+  for attempt in 1 2 3; do
+    # A read-only WAL connection needs live WAL/SHM files. GoToSocial may
+    # recreate them while opening its database; retry without writing to it.
+    if result="$("${SQLITE_BIN}" -readonly -cmd '.timeout 1000' -separator '|' "${GTS_DATABASE}" "${query}")"; then
+      printf '%s\n' "${result}"
+      return 0
+    fi
+    if [[ "${attempt}" != 3 ]]; then "${SLEEP_BIN}" 2; fi
+  done
+  return 1
+}
+
 check_bluesky() {
   local result auth_failures disconnected pending stale dead_deliveries dead_notifications stale_sync sync_errors sync_error_accounts
-  if ! result="$(sqlite3 -readonly -separator '|' "${GTS_DATABASE}" "
+  if ! result="$(read_bluesky_snapshot "
     SELECT
       (SELECT count(*) FROM bluesky_connections
        WHERE last_sync_error_code = 'auth'
