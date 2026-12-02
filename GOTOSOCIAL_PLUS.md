@@ -291,7 +291,7 @@ search budget. Upward and downward pages retain descending result order.
 
 ## Upstream security baseline
 
-GoToSocial Plus 9 is based on upstream v0.22.3, including the v0.22.2 two-factor
+GoToSocial Plus 10 is based on upstream v0.22.3, including the v0.22.2 two-factor
 authentication fix and stricter URI host validation during federation. Build with
 Go 1.26.10 or newer. The existing `plus/v0.22.1` branch remains the integration
 branch; artifact versions now use the actual `0.22.3` upstream baseline. Updating

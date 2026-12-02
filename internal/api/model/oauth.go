@@ -36,4 +36,7 @@ type OAuthAuthorize struct {
 	// The authorization server must return the unmodified state value back to the application.
 	// See https://www.oauth.com/oauth2-servers/authorization/the-authorization-request/
 	State string `form:"state" json:"state"`
+	// Optional PKCE challenge and transformation method for the authorization code.
+	CodeChallenge       *string `form:"code_challenge" json:"code_challenge" binding:"omitempty,min=43,max=128"`
+	CodeChallengeMethod string  `form:"code_challenge_method" json:"code_challenge_method" binding:"max=128"`
 }

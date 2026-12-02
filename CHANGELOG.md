@@ -4,6 +4,42 @@ This changelog summarizes user-visible product features. Individual fixes,
 visual refinements, and internal implementation changes remain available in
 the Git history without becoming separate changelog entries.
 
+## v0.22.3-plus.10 — 2026-12-02
+
+GoToSocial Plus 10 improves federation reliability, OAuth sign-in, and Bluesky crossposting. It also fixes missing Home timeline posts, public profile settings, and link preview retries.
+
+### Security and privacy
+
+- **OAuth sign-in** validates PKCE throughout authorization and allows authorization codes to be redeemed only once.
+- **Bluesky crossposting** respects the visibility of non-public replies, including replies already queued for delivery.
+
+### Federation and timelines
+
+- **Home timeline** picks up new posts when the timeline cache held just one entry.
+- **Incoming follows** handle repeated activities and their `Undo` consistently, including while a follow request is pending.
+- **Inbox deliveries** receive HTTP `503` with `Retry-After` during an active federation handshake so sending servers can retry.
+- **Remote key rotation** recovers after validating the new signing key for the same actor.
+- **Reused remote handles** resolve to the new actor after WebFinger confirms the change. The previous actor retains its history and relationships.
+
+### Crossposting, link previews, and profiles
+
+- **Bluesky publishing-app filters** apply to replies and are checked again before queued replies are delivered.
+- **Queued Bluesky deliveries** handle interrupted writes and superseded jobs more reliably.
+- **Link previews** honor `Retry-After` for temporarily unavailable pages.
+- **Public profiles** save the bio-first setting even when it is the only changed field.
+
+### Operations
+
+- The optional stack monitor can check GoToSocial readiness on a private listener, avoiding the public API rate limit. [#49](https://github.com/flschr/gotosocial-plus/pull/49)
+
+### Upgrade notes
+
+- This release is based on GoToSocial 0.22.3. Back up your database before upgrading. Migrations update Follow activity IDs, remote handles, queued Bluesky deliveries, and pending OAuth authorization codes.
+- Sign-ins already in progress may need to be restarted. Existing access and refresh tokens are retained.
+- Deploy the binary, web assets, and templates from the same release archive.
+
+Thanks to @eugene-vereshchagin for the federation and timeline reports and contributions.
+
 ## v0.22.3-plus.9 — 2026-11-14
 
 GoToSocial Plus 9 brings upstream security fixes, better remote profile browsing, broader search, and more control over Bluesky crossposting.

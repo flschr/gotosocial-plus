@@ -23,11 +23,13 @@ import (
 	"time"
 
 	"code.superseriousbusiness.org/gopkg/log"
+	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
 	"code.superseriousbusiness.org/oauth2/v4"
+	oautherr "code.superseriousbusiness.org/oauth2/v4/errors"
 	"code.superseriousbusiness.org/oauth2/v4/models"
 	"codeberg.org/gruf/go-mutexes"
 )
@@ -131,7 +133,11 @@ func (ts *tokenStore) Create(ctx context.Context, info oauth2.TokenInfo) error {
 
 // RemoveByCode deletes a token from the DB based on the Code field
 func (ts *tokenStore) RemoveByCode(ctx context.Context, code string) error {
-	return ts.state.DB.DeleteTokenByCode(ctx, code)
+	err := ts.state.DB.DeleteTokenByCode(ctx, code)
+	if errors.Is(err, db.ErrNoEntries) {
+		return oautherr.ErrInvalidAuthorizeCode
+	}
+	return err
 }
 
 // RemoveByAccess deletes a token from the DB based on the Access field
@@ -150,11 +156,13 @@ func (ts *tokenStore) GetByCode(
 	ctx context.Context,
 	code string,
 ) (oauth2.TokenInfo, error) {
-	return ts.getUpdateToken(
-		ctx,
-		ts.state.DB.GetTokenByCode,
-		code,
-	)
+	// Authorization codes are consumed during the exchange. Updating usage
+	// would let a racing lookup write a consumed code back into the cache.
+	token, err := ts.state.DB.GetTokenByCode(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	return DBTokenToToken(token), nil
 }
 
 // GetByAccess selects a token from
@@ -271,7 +279,8 @@ func DBTokenToToken(dbt *gtsmodel.Token) *models.Token {
 
 	var codeExpiresIn time.Duration
 	if !dbt.CodeExpiresAt.IsZero() {
-		codeExpiresIn = dbt.CodeExpiresAt.Sub(now)
+		// The OAuth manager adds this duration to CodeCreateAt.
+		codeExpiresIn = dbt.CodeExpiresAt.Sub(dbt.CodeCreateAt)
 	}
 
 	var accessExpiresIn time.Duration

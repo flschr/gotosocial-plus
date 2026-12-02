@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Exact release version, for example 0.22.3-plus.9 (leave empty for a development build)"
+        description: "Exact release version, for example 0.22.3-plus.10 (leave empty for a development build)"
         required: false
         type: string
 
@@ -40,7 +40,7 @@ jobs:
       GOFLAGS: "-mod=vendor"
       PLUS_BASE_VERSION: "0.22.3"
       PLUS_RELEASE_BRANCH: "plus/v0.22.1"
-      PLUS_DEV_RELEASE: "9"
+      PLUS_DEV_RELEASE: "10"
       GTS_TEST_POSTGRES_DSN: "postgres://gotosocial:gotosocial@localhost:5432/gotosocial_test?sslmode=disable"
 
     steps:
@@ -146,6 +146,7 @@ jobs:
             ./internal/federation/federatingdb \
             ./internal/filter/interaction \
             ./internal/middleware \
+            ./internal/oauth \
             ./internal/processing \
             ./internal/processing/account \
             ./internal/processing/interactionrequests \

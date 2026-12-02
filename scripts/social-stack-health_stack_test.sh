@@ -76,6 +76,7 @@ SQL
 run_check() {
   SOCIAL_MONITORING_CONFIG="${config}" \
   GTS_DATABASE="${database}" \
+  BLUESKY_ERROR_STATE_FILE="${test_dir}/bluesky-error-since" \
   HC_STACK_URL="${TEST_HC_URL:-https://example.invalid/stack-check}" \
   CURL_BIN="${fake_curl}" \
   LOGGER_BIN="${fake_logger}" \

@@ -18,12 +18,14 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
 	apimodel "code.superseriousbusiness.org/gotosocial/internal/api/model"
 	apiutil "code.superseriousbusiness.org/gotosocial/internal/api/util"
+	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/oauth"
 	"github.com/gin-contrib/sessions"
@@ -46,16 +48,15 @@ func (m *Module) AuthorizeGETHandler(c *gin.Context) {
 
 	s := sessions.Default(c)
 
-	// UserID will be set in the session by
-	// AuthorizePOSTHandler if the caller has
-	// already gone through the auth flow.
-	//
-	// If it's not set, then we don't yet know
-	// yet who the user is, so send them to the
-	// sign in page first.
+	// Redirects from local sign-in and OIDC have no query. A new authorization
+	// request must start its own transaction even with an existing session.
+	if c.Request.URL.RawQuery != "" {
+		m.redirectAuthFormToSignIn(c)
+		return
+	}
 	userID, ok := s.Get(sessionUserID).(string)
 	if !ok || userID == "" {
-		m.redirectAuthFormToSignIn(c)
+		m.rejectAuthorizationSession(c)
 		return
 	}
 
@@ -73,6 +74,11 @@ func (m *Module) AuthorizeGETHandler(c *gin.Context) {
 	if !m.validateUser(c, user) {
 		// Already
 		// redirected.
+		return
+	}
+	internalState, _ := s.Get(sessionInternalState).(string)
+	if _, hasPKCEState := s.Get(sessionCodeChallenge).(string); !hasPKCEState || internalState == "" {
+		m.rejectAuthorizationSession(c)
 		return
 	}
 
@@ -115,11 +121,12 @@ func (m *Module) AuthorizeGETHandler(c *gin.Context) {
 		Template: "authorize.tmpl",
 		Instance: instance,
 		Extra: map[string]any{
-			"appname":    app.Name,
-			"appwebsite": app.Website,
-			"redirect":   redirectURI,
-			"scope":      scope,
-			"user":       user.Account.Username,
+			"appname":            app.Name,
+			"appwebsite":         app.Website,
+			"redirect":           redirectURI,
+			"scope":              scope,
+			"user":               user.Account.Username,
+			"authorizationState": internalState,
 		},
 	})
 }
@@ -195,6 +202,16 @@ func (m *Module) AuthorizePOSTHandler(c *gin.Context) {
 		return
 	}
 
+	// The consent page and PKCE parameters belong to the same transaction.
+	// An explicitly empty challenge denotes an authorization without PKCE.
+	codeChallenge, hasPKCEState := s.Get(sessionCodeChallenge).(string)
+	codeChallengeMethod, _ := s.Get(sessionCodeChallengeMethod).(string)
+	internalState, _ := s.Get(sessionInternalState).(string)
+	if !hasPKCEState || internalState == "" || c.PostForm("authorization_state") != internalState {
+		m.rejectAuthorizationSession(c)
+		return
+	}
+
 	// If we're redirecting to our OOB token handler,
 	// we need to keep the session around so the OOB
 	// handler can extract values from it. Otherwise,
@@ -202,6 +219,9 @@ func (m *Module) AuthorizePOSTHandler(c *gin.Context) {
 	// so we can safely clear the session now.
 	if redirectURI != oauth.OOBURI {
 		m.mustClearSession(s)
+	} else {
+		s.Delete(sessionInternalState)
+		m.mustSaveSession(s)
 	}
 
 	// Set values on the request form so that
@@ -213,6 +233,10 @@ func (m *Module) AuthorizePOSTHandler(c *gin.Context) {
 		sessionScope:        {scope},
 		sessionUserID:       {user.ID},
 		sessionForceLogin:   {forceLogin},
+	}
+	if codeChallenge != "" {
+		c.Request.Form.Set("code_challenge", codeChallenge)
+		c.Request.Form.Set("code_challenge_method", codeChallengeMethod)
 	}
 
 	if clientState != "" {
@@ -243,6 +267,11 @@ func (m *Module) redirectAuthFormToSignIn(c *gin.Context) {
 		m.clearSessionWithBadRequest(c, s, err, err.Error(), oauth.HelpfulAdvice)
 		return
 	}
+	if form.CodeChallenge == nil && form.CodeChallengeMethod != "" {
+		const message = "code_challenge_method requires code_challenge"
+		m.clearSessionWithBadRequest(c, s, errors.New(message), message, oauth.HelpfulAdvice)
+		return
+	}
 
 	// If scope isn't set default to read.
 	//
@@ -254,8 +283,8 @@ func (m *Module) redirectAuthFormToSignIn(c *gin.Context) {
 		form.Scope = strings.ReplaceAll(form.Scope, "+", " ")
 	}
 
-	// Save these values from the form so we
-	// can use them elsewhere in the session.
+	// Replace the prior transaction, including any partially authenticated user.
+	s.Clear()
 	s.Set(sessionForceLogin, form.ForceLogin)
 	s.Set(sessionResponseType, form.ResponseType)
 	s.Set(sessionClientID, form.ClientID)
@@ -263,9 +292,21 @@ func (m *Module) redirectAuthFormToSignIn(c *gin.Context) {
 	s.Set(sessionScope, form.Scope)
 	s.Set(sessionInternalState, uuid.NewString())
 	s.Set(sessionClientState, form.State)
+	var challenge string
+	if form.CodeChallenge != nil {
+		challenge = *form.CodeChallenge
+	}
+	s.Set(sessionCodeChallenge, challenge)
+	s.Set(sessionCodeChallengeMethod, form.CodeChallengeMethod)
 
 	m.mustSaveSession(s)
 	c.Redirect(http.StatusSeeOther, "/auth"+AuthSignInPath)
+}
+
+func (m *Module) rejectAuthorizationSession(c *gin.Context) {
+	const message = "authorization session is missing, expired, or changed"
+	err := gtserror.NewErrorBadRequest(errors.New(message), message, "Restart authorization from the application")
+	apiutil.ErrorHandler(c, err, m.processor.InstanceGetV1)
 }
 
 // validateUser checks if the given user:

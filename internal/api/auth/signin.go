@@ -128,6 +128,7 @@ func (m *Module) SignInPOSTHandler(c *gin.Context) {
 	defer m.mustSaveSession(s)
 
 	if user.TwoFactorEnabled() {
+		s.Delete(sessionUserID)
 		// If this user has 2FA enabled, redirect
 		// to the 2FA page and have them submit
 		// a code from their authenticator app.
@@ -138,6 +139,7 @@ func (m *Module) SignInPOSTHandler(c *gin.Context) {
 
 	// If the user doesn't have 2fa enabled,
 	// redirect straight to the OAuth authorize page.
+	s.Delete(sessionUserIDAwaiting2FA)
 	s.Set(sessionUserID, user.ID)
 	c.Redirect(http.StatusFound, "/oauth"+OauthAuthorizePath)
 }
