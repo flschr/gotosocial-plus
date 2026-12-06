@@ -159,6 +159,28 @@ Rejections and later authorization revocations are retained and reflected in
 the quote state. Quotes of followers-only or direct posts by another account
 are rejected even if a received policy claims otherwise.
 
+Administrators can resend one pending outbound quote request with
+`POST /api/v1/admin/quote_requests/{id}/retry` and an `admin:write:instances`
+token. Use the existing interaction request ID. A `202 Accepted` response
+means GoToSocial queued the existing activity for delivery. The quote remains
+pending until the remote authorization arrives. Repeated retries of the same
+request within a minute return `409 Conflict`.
+
+### Optional federation monitoring
+
+On systems with systemd and Python 3.10 or later, the release archive includes
+`scripts/social-federation-health` and example service and timer units. Install
+the script under `/usr/local/sbin` and the units under `/etc/systemd/system`.
+Configure a separate Healthchecks.io check on a five-minute UTC schedule and
+store its UUID ping URL in the root-only
+`/etc/social-federation-monitoring.conf` configuration file (mode `0600`).
+Use `social-federation-health --dry-run` to validate journal access before
+enabling `social-federation-health.timer`.
+
+The monitor reads the `gotosocial.service` journal. It reports sustained
+failures in signed requests by host and HTTP method, omitting post URLs,
+signatures, and keys from the summary.
+
 Quote permissions for public and unlisted posts are controlled per account
 under **User Settings → Posts → Default Interaction Policies → Quote**. The
 pending interaction requests page can be filtered to include or exclude

@@ -4,6 +4,37 @@ This changelog summarizes user-visible product features. Individual fixes,
 visual refinements, and internal implementation changes remain available in
 the Git history without becoming separate changelog entries.
 
+## v0.22.3-plus.11 — Unreleased
+
+GoToSocial Plus 11 improves Web Push compatibility and makes federation
+delivery failures easier to identify and recover from.
+
+### Federation and operations
+
+- Failed inbox deliveries no longer count as successful. Failed signed
+  requests log the connection's IP family and the remote request ID when available.
+- Administrators can resend a pending outbound quote request without restarting
+  GoToSocial or recreating the post. Quotes still require remote authorization.
+- An optional systemd monitor reports sustained federation failures to a
+  separate Healthchecks.io check.
+
+### Web Push
+
+- New subscriptions accept Mastodon's legacy Web Push format by default and
+  can explicitly request standardized encryption. Existing subscriptions retain
+  their encryption format.
+- The subscription API returns numeric IDs and accepts Mastodon-compatible
+  form fields for favourite and pending-boost notifications.
+- Replacing a subscription is atomic. A delayed response from a push endpoint
+  cannot remove a newer subscription that replaced it.
+
+### Upgrade notes
+
+- The release remains based on GoToSocial 0.22.3. Back up your database before
+  upgrading. An additive migration records the encryption format of existing
+  Web Push subscriptions.
+- Deploy the binary, web assets, and templates from the same release archive.
+
 ## v0.22.3-plus.10 — 2026-12-02
 
 GoToSocial Plus 10 improves federation reliability, OAuth sign-in, and Bluesky crossposting. It also fixes missing Home timeline posts, public profile settings, and link preview retries.

@@ -25,9 +25,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"code.superseriousbusiness.org/gopkg/log"
@@ -86,7 +88,6 @@ func retryAfterDuration(value string, now time.Time) (time.Duration, bool) {
 // configuration values passed to initialized http.Transport{}
 // and http.Client{}, along with httpclient.Client{} specific.
 type Config struct {
-
 	// AllowRanges allows outgoing
 	// communications to given IP nets.
 	AllowRanges []netip.Prefix
@@ -312,23 +313,24 @@ func (c *Client) DoOnce(r *Request) (rsp *http.Response, retry bool, err error) 
 	r.backoff = 0
 
 	// Perform main routine.
-	rsp, retry, err = c.do(r)
+	entry := r.Entry
+	rsp, retry, err = c.do(r, &entry)
 
 	if rsp != nil {
 		// Log successful rsp.
 		if gtscontext.SensitiveRequestURL(r.Context()) {
-			r.Entry.Infof("HTTP status %d", rsp.StatusCode)
+			entry.Infof("HTTP status %d", rsp.StatusCode)
 		} else {
-			r.Entry.Info(rsp.Status)
+			entry.Info(rsp.Status)
 		}
 		return
 	}
 
 	// Log any errors.
 	if gtscontext.SensitiveRequestURL(r.Context()) {
-		r.Entry.Errorf("sensitive outbound request failed (%T)", err)
+		entry.Errorf("sensitive outbound request failed (%T)", err)
 	} else {
-		r.Entry.Error(err)
+		entry.Error(err)
 	}
 
 	switch {
@@ -360,10 +362,15 @@ func (c *Client) DoOnce(r *Request) (rsp *http.Response, retry bool, err error) 
 
 // do performs the "meat" of DoOnce(), but it's separated out to allow
 // easier wrapping of the response, retry, error returns with further logic.
-func (c *Client) do(r *Request) (rsp *http.Response, retry bool, err error) {
+func (c *Client) do(r *Request, entry *log.Entry) (rsp *http.Response, retry bool, err error) {
 
 	// Perform the actual HTTP request.
-	rsp, err = c.client.Do(r.Request)
+	req := r.Request
+	if gtscontext.OutgoingPublicKeyID(req.Context()) == "" || gtscontext.SensitiveRequestURL(req.Context()) {
+		rsp, err = c.client.Do(req)
+	} else {
+		rsp, err = c.doWithFederationTrace(req, entry)
+	}
 	if err != nil {
 
 		if errorsv2.IsV2(err,
@@ -437,6 +444,41 @@ func (c *Client) do(r *Request) (rsp *http.Response, retry bool, err error) {
 	}
 
 	return rsp, true, nil
+}
+
+// doWithFederationTrace records the socket actually used, including reused
+// connections, without logging IP addresses or response bodies.
+func (c *Client) doWithFederationTrace(req *http.Request, entry *log.Entry) (*http.Response, error) {
+	var family atomic.Uint32
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if addr, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
+				switch {
+				case addr.IP.To4() != nil:
+					family.Store(4)
+				case addr.IP.To16() != nil:
+					family.Store(6)
+				}
+			}
+		},
+	}
+	ctx := httptrace.WithClientTrace(req.Context(), trace)
+	rsp, err := c.client.Do(req.WithContext(ctx))
+	if err != nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		if version := family.Load(); version != 0 {
+			*entry = entry.WithField("peerIPVersion", version)
+		}
+		if rsp != nil {
+			id := rsp.Header.Get("X-Request-ID")
+			if id != "" && len(id) <= 128 && strings.IndexFunc(id, func(r rune) bool {
+				return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+					r >= '0' && r <= '9' || strings.ContainsRune("._:-", r))
+			}) == -1 {
+				*entry = entry.WithField("remoteRequestID", id)
+			}
+		}
+	}
+	return rsp, err
 }
 
 // cast discard writer to full interface it supports.

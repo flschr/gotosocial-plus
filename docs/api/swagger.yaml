@@ -9415,6 +9415,53 @@ paths:
             summary: Refetch media specified in the database but missing from storage.
             tags:
                 - admin
+    /api/v1/admin/quote_requests/{id}/retry:
+        post:
+            description: |-
+                A 202 response acknowledges local queuing. The remote instance must still
+                authorize the quote. The existing ActivityPub and post IDs are retained.
+            operationId: adminQuoteRequestRetry
+            parameters:
+                - description: The existing interaction request ID.
+                  in: path
+                  name: id
+                  required: true
+                  type: string
+            produces:
+                - application/json
+            responses:
+                "202":
+                    description: Quote request queued.
+                "400":
+                    description: Invalid interaction request ID.
+                    schema:
+                        $ref: '#/definitions/error'
+                "401":
+                    description: Unauthorized.
+                    schema:
+                        $ref: '#/definitions/error'
+                "403":
+                    description: Forbidden.
+                    schema:
+                        $ref: '#/definitions/error'
+                "404":
+                    description: Interaction request not found.
+                    schema:
+                        $ref: '#/definitions/error'
+                "409":
+                    description: Request is ineligible or was queued for retry within the last minute.
+                    schema:
+                        $ref: '#/definitions/error'
+                "500":
+                    description: Could not queue the request.
+                    schema:
+                        $ref: '#/definitions/error'
+            security:
+                - OAuth2 Bearer:
+                    - admin:write:instances
+            summary: Queue an existing pending outbound quote request.
+            tags:
+                - admin
     /api/v1/admin/relay_subscriptions:
         get:
             description: The subscriptions will be returned in descending chronological order (newest first), with sequential IDs (bigger = newer).
