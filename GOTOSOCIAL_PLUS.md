@@ -168,18 +168,25 @@ request within a minute return `409 Conflict`.
 
 ### Optional federation monitoring
 
-On systems with systemd and Python 3.10 or later, the release archive includes
-`scripts/social-federation-health` and example service and timer units. Install
-the script under `/usr/local/sbin` and the units under `/etc/systemd/system`.
+On systems with systemd and Python 3.10 or later, the optional
+`scripts/social-federation-health` helper reads the GoToSocial journal.
+It reports sustained failures in signed requests by host and HTTP method,
+omitting post URLs, signatures and keys from the summary. It defaults to
+`gotosocial.service`; use `--unit` for another service or instance.
+
+Run `scripts/social-federation-health --local` from any scheduler with
+journal access. It prints a summary, exits with status 1 for sustained
+failures or an evaluation error, and makes no network requests.
+`--dry-run` prints the same assessment for manual inspection without
+failing for incidents.
+
+For optional Healthchecks.io reporting, install the script under
+`/usr/local/sbin` and the example units under `/etc/systemd/system`.
 Configure a separate Healthchecks.io check on a five-minute UTC schedule and
 store its UUID ping URL in the root-only
-`/etc/social-federation-monitoring.conf` configuration file (mode `0600`).
-Use `social-federation-health --dry-run` to validate journal access before
-enabling `social-federation-health.timer`.
-
-The monitor reads the `gotosocial.service` journal. It reports sustained
-failures in signed requests by host and HTTP method, omitting post URLs,
-signatures, and keys from the summary.
+`/etc/social-federation-monitoring.conf` (mode `0600`).
+Use `--dry-run` to verify journal access before enabling the timer.
+The GoToSocial service runs independently of this timer and provider.
 
 Quote permissions for public and unlisted posts are controlled per account
 under **User Settings → Posts → Default Interaction Policies → Quote**. The

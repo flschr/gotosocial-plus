@@ -1,5 +1,0 @@
-# Copy this file to /etc/social-stack-monitoring.conf with mode 0600.
-# The Healthchecks.io ping URL is a credential; never commit its real value.
-# HC_STACK_URL="https://hc-ping.com/replace-with-stack-check-id"
-# Direct, private GoToSocial listener used for application/database readiness.
-# GTS_READINESS_URL="http://172.18.0.1:8080/readyz"

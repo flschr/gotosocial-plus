@@ -4,6 +4,13 @@ This changelog summarizes user-visible product features. Individual fixes,
 visual refinements, and internal implementation changes remain available in
 the Git history without becoming separate changelog entries.
 
+## Unreleased
+
+- Public archives exclude the deployment-specific Social Stack monitor.
+  Existing operators should maintain that check with their host configuration.
+- The optional federation monitor can report locally by exit status and read
+  a custom systemd unit. Healthchecks.io remains an opt-in reporting mode.
+
 ## v0.22.3-plus.11 — 2026-12-06
 
 GoToSocial Plus 11 improves Web Push compatibility and makes federation
