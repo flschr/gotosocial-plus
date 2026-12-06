@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Report sustained failures in signed GoToSocial requests to Healthchecks."""
+
+import argparse
+from collections import Counter, defaultdict
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+WINDOW = 15 * 60
+MIN_FAILURES_PER_WINDOW = 3
+MAX_REPORTED_TARGETS = 8
+HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
+REQUEST_ID = re.compile(r"[a-zA-Z0-9._:-]{1,128}")
+PING_URL = re.compile(r"https://hc-ping\.com/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+HTTP_STATUS = re.compile(r"^(?:http response: )?([1-5][0-9]{2})(?:\s|$)")
+
+
+def event(line, now):
+    """Return one signed HTTP outcome. Ignore previews and expected gone objects."""
+    try:
+        entry = json.loads(line)
+        age = now - int(entry["__REALTIME_TIMESTAMP"]) / 1_000_000
+        message = entry["MESSAGE"]
+        if not isinstance(message, str) or not 0 <= age < 2 * WINDOW:
+            return None
+        if "func=httpclient.(*Client).DoOnce " not in message or "pubKeyID=" not in message:
+            return None
+        fields = {}
+        for field in shlex.split(message):
+            key, _, value = field.partition("=")
+            fields[key] = value
+            if key == "msg":
+                break
+        if fields.get("func") != "httpclient.(*Client).DoOnce":
+            return None
+        if not fields.get("pubKeyID", "").startswith(("https://", "http://")):
+            return None
+        method = fields.get("method")
+        status = HTTP_STATUS.match(fields.get("msg", ""))
+        url = urllib.parse.urlsplit(fields.get("url", ""))
+        host = url.hostname
+        if method not in ("GET", "POST") or not status or not host or not HOST.fullmatch(host):
+            return None
+        code = int(status[1])
+        if not (200 <= code < 300 or code in (401, 403, 429) or 500 <= code < 600):
+            return None
+        family = fields.get("peerIPVersion")
+        remote_id = fields.get("remoteRequestID", "")
+        return (
+            (host, method),
+            int(age >= WINDOW),
+            code,
+            family if family in ("4", "6") else "?",
+            remote_id if REQUEST_ID.fullmatch(remote_id) else "",
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def assess(lines, now):
+    """An incident must exceed the threshold in both 15-minute windows."""
+    windows = defaultdict(lambda: [Counter(), Counter()])
+    families = defaultdict(Counter)
+    last_ids = {}
+    for line in lines:
+        result = event(line, now)
+        if result is None:
+            continue
+        key, window, code, family, remote_id = result
+        windows[key][window][code] += 1
+        if code >= 400:
+            families[key][family] += 1
+            if remote_id:
+                last_ids[key] = remote_id
+
+    incidents = []
+    for (host, method), counts in sorted(windows.items()):
+        failures = [sum(n for code, n in window.items() if code >= 400) for window in counts]
+        if not all(
+            n >= MIN_FAILURES_PER_WINDOW and n * 2 >= window.total()
+            for n, window in zip(failures, counts)
+        ):
+            continue
+        key = (host, method)
+        status_codes = ", ".join(str(code) for code in sorted(set(counts[0]) | set(counts[1])) if code >= 400)
+        family_counts = ", ".join(f"IPv{ip}={n}" if ip != "?" else f"unknown={n}"
+                                  for ip, n in sorted(families[key].items()))
+        details = f"{host} {method}: {sum(failures)}/{sum(window.total() for window in counts)} failed; HTTP {status_codes}; {family_counts}"
+        if key in last_ids:
+            details += f"; remote request ID {last_ids[key]}"
+        incidents.append(details)
+    return incidents
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def report(url, healthy, summary):
+    if not PING_URL.fullmatch(url):
+        raise ValueError("missing or invalid Healthchecks UUID ping URL")
+    endpoint = url if healthy else url + "/fail"
+    request = urllib.request.Request(endpoint, data=summary.encode(), method="POST")
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=10) as response:
+            if response.status != 200:
+                raise OSError("Healthchecks ping did not return HTTP 200")
+    except (OSError, urllib.error.URLError):
+        raise OSError("Healthchecks ping failed") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="evaluate the journal without pinging Healthchecks")
+    args = parser.parse_args()
+    now = time.time()
+    try:
+        with subprocess.Popen(
+            ["/usr/bin/journalctl", "--unit=gotosocial", f"--since=@{int(now - 2 * WINDOW)}",
+             "--output=json", "--no-pager", "--quiet"],
+            stdout=subprocess.PIPE, text=True, errors="replace",
+        ) as journal:
+            incidents = assess(journal.stdout, now)
+            if journal.wait() != 0:
+                raise OSError("could not read the GoToSocial journal")
+        if incidents:
+            summary = "GoToSocial federation: sustained failures\n" + "\n".join(incidents[:MAX_REPORTED_TARGETS])
+            if len(incidents) > MAX_REPORTED_TARGETS:
+                summary += f"\n{len(incidents) - MAX_REPORTED_TARGETS} more affected targets"
+        else:
+            summary = "GoToSocial federation: no sustained failures in the last 30 minutes"
+        print(summary, flush=True)
+        if not args.dry_run:
+            report(os.environ.get("HC_FEDERATION_URL", ""), not incidents, summary)
+    except (OSError, ValueError) as err:
+        print(f"GoToSocial federation monitor: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
