@@ -69,6 +69,12 @@ import (
 //		minLength: 1
 //		description: The user agent public key, a Base64 encoded string of a public key from an ECDH keypair using the prime256v1 curve.
 //	-
+//		name: subscription[standard]
+//		in: formData
+//		type: boolean
+//		default: false
+//		description: Use RFC Web Push (aes128gcm) instead of legacy Web Push (aesgcm).
+//	-
 //		name: data[alerts][follow]
 //		in: formData
 //		type: boolean
@@ -258,6 +264,11 @@ func validateNormalizeCreate(request *apimodel.WebPushSubscriptionCreateRequest)
 	}
 	if endpointURL.Fragment != "" {
 		return errors.New("endpoint URL must not have a fragment")
+	}
+
+	// Normalize encryption standard. Defaults to legacy (aesgcm), as on Mastodon.
+	if request.SubscriptionStandard != nil {
+		request.Subscription.Standard = *request.SubscriptionStandard
 	}
 
 	// Normalize and validate auth secret.

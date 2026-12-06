@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"code.superseriousbusiness.org/gopkg/log"
+	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
 )
 
 const (
@@ -54,7 +55,11 @@ func WrapRequest(r *http.Request) *Request {
 	rr.Request = r
 	entry := log.WithContext(r.Context())
 	entry = entry.WithField("method", r.Method)
-	entry = entry.WithField("url", r.URL.String())
+	if gtscontext.SensitiveRequestURL(r.Context()) {
+		entry = entry.WithField("host", r.URL.Host)
+	} else {
+		entry = entry.WithField("url", r.URL.String())
+	}
 	if r.Body != nil {
 		// Only add content-type header if a request body exists.
 		entry = entry.WithField("contentType", r.Header.Get("Content-Type"))

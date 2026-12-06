@@ -316,12 +316,20 @@ func (c *Client) DoOnce(r *Request) (rsp *http.Response, retry bool, err error) 
 
 	if rsp != nil {
 		// Log successful rsp.
-		r.Entry.Info(rsp.Status)
+		if gtscontext.SensitiveRequestURL(r.Context()) {
+			r.Entry.Infof("HTTP status %d", rsp.StatusCode)
+		} else {
+			r.Entry.Info(rsp.Status)
+		}
 		return
 	}
 
 	// Log any errors.
-	r.Entry.Error(err)
+	if gtscontext.SensitiveRequestURL(r.Context()) {
+		r.Entry.Errorf("sensitive outbound request failed (%T)", err)
+	} else {
+		r.Entry.Error(err)
+	}
 
 	switch {
 	case !retry:

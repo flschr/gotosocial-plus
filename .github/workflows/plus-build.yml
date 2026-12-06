@@ -134,6 +134,7 @@ jobs:
             ./internal/util \
             ./internal/api/client/interactionrequests \
             ./internal/api/client/instance \
+            ./internal/api/client/push \
             ./internal/api/util \
             ./internal/bluesky \
             ./internal/cache/timeline \
@@ -154,6 +155,7 @@ jobs:
             ./internal/processing/workers \
             ./internal/typeutils \
             ./internal/api/client/search \
+            ./internal/webpush \
             ./internal/web >"${test_log}" 2>&1
           then
             sed '/func=bundb.queryLogger/d' "${test_log}" |

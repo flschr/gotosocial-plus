@@ -47,7 +47,19 @@ const (
 	httpClientSignFnKey
 	workerKey
 	activityIDKey
+	sensitiveRequestURLKey
 )
+
+// SetSensitiveRequestURL marks outbound requests whose URL paths contain credentials.
+func SetSensitiveRequestURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sensitiveRequestURLKey, struct{}{})
+}
+
+// SensitiveRequestURL reports whether outbound logs must omit URL paths and queries.
+func SensitiveRequestURL(ctx context.Context) bool {
+	_, ok := ctx.Value(sensitiveRequestURLKey).(struct{})
+	return ok
+}
 
 // ActivityID returns the ID of the incoming ActivityPub activity, if known.
 func ActivityID(ctx context.Context) *url.URL {

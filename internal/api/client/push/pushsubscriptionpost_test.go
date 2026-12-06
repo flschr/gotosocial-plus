@@ -30,6 +30,7 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/api/client/push"
 	apimodel "code.superseriousbusiness.org/gotosocial/internal/api/model"
 	"code.superseriousbusiness.org/gotosocial/internal/config"
+	"code.superseriousbusiness.org/gotosocial/internal/id"
 	"code.superseriousbusiness.org/gotosocial/internal/oauth"
 	"code.superseriousbusiness.org/gotosocial/testrig"
 )
@@ -335,6 +336,11 @@ func (suite *PushTestSuite) TestPostExistingSubscription() {
 	accountFixtureName := "local_account_1"
 	// This token should have a subscription associated with it already, with all event types turned on.
 	tokenFixtureName := "local_account_1"
+	ctx := suite.T().Context()
+	old := suite.testWebPushSubscriptions["local_account_1_token_1"]
+	cached, err := suite.db.GetWebPushSubscriptionsByAccountID(ctx, old.AccountID)
+	suite.Require().NoError(err)
+	suite.Require().NotEmpty(cached)
 
 	endpoint := "https://example.test/push"
 	auth := "JMFtMRgZaeHpwsDjBnhcmQ=="
@@ -355,12 +361,138 @@ func (suite *PushTestSuite) TestPostExistingSubscription() {
 		200,
 	)
 	if suite.NoError(err) {
-		suite.NotEqual(suite.testWebPushSubscriptions["local_account_1_token_1"].ID, subscription.ID)
+		oldCreatedAt, err := id.TimeFromULID(suite.testWebPushSubscriptions["local_account_1_token_1"].ID)
+		suite.NoError(err)
+		suite.NotEqual(oldCreatedAt.UnixMilli(), subscription.ID)
 		suite.NotEmpty(subscription.Endpoint)
 		suite.NotEmpty(subscription.ServerKey)
 		suite.True(subscription.Alerts.Mention)
 		suite.False(subscription.Alerts.Status)
 		// Omitted event types should default to off.
 		suite.False(subscription.Alerts.Favourite)
+
+		// A terminal response for a queued send to the old subscription
+		// must leave the new one intact, including in the sender's cache.
+		suite.Require().NoError(suite.db.DeleteWebPushSubscriptionByID(ctx, old.ID))
+		current, err := suite.db.GetWebPushSubscriptionByTokenID(ctx, old.TokenID)
+		suite.Require().NoError(err)
+		suite.NotEqual(old.ID, current.ID)
+		suite.Equal(endpoint, current.Endpoint)
+		list, err := suite.db.GetWebPushSubscriptionsByAccountID(ctx, old.AccountID)
+		suite.Require().NoError(err)
+		found := false
+		for _, sub := range list {
+			suite.NotEqual(old.ID, sub.ID)
+			found = found || sub.ID == current.ID
+		}
+		suite.True(found, "sender must see the replacement subscription")
+	}
+}
+
+// postSubscriptionQuery sends all parameters in the URL query string with an
+// empty body and no content type, the way Ice Cubes subscribes.
+func (suite *PushTestSuite) postSubscriptionQuery(query url.Values) *apimodel.WebPushSubscription {
+	recorder := httptest.NewRecorder()
+	ctx, _ := testrig.CreateGinTestContext(recorder, nil)
+	ctx.Set(oauth.SessionAuthorizedAccount, suite.testAccounts["local_account_1"])
+	ctx.Set(oauth.SessionAuthorizedToken, oauth.DBTokenToToken(suite.testTokens["local_account_1_push_only"]))
+	ctx.Set(oauth.SessionAuthorizedApplication, suite.testApplications["application_1"])
+	ctx.Set(oauth.SessionAuthorizedUser, suite.testUsers["local_account_1"])
+
+	requestUrl := config.GetProtocol() + "://" + config.GetHost() + "/api" + push.SubscriptionPath + "?" + query.Encode()
+	ctx.Request = httptest.NewRequest(http.MethodPost, requestUrl, nil)
+	ctx.Request.Header.Set("accept", "application/json")
+
+	suite.pushModule.PushSubscriptionPOSTHandler(ctx)
+
+	result := recorder.Result()
+	defer func() {
+		_ = result.Body.Close()
+	}()
+	b, err := io.ReadAll(result.Body)
+	suite.NoError(err)
+	suite.Equal(http.StatusOK, recorder.Code, string(b))
+
+	// Like Mastodon, the id must be a JSON number: Ice Cubes decodes it as Int
+	// and treats the whole subscription as failed if it is a string.
+	var raw map[string]any
+	suite.NoError(json.Unmarshal(b, &raw))
+	suite.IsType(float64(0), raw["id"], string(b))
+
+	resp := &apimodel.WebPushSubscription{}
+	suite.NoError(json.Unmarshal(b, resp))
+	suite.Positive(resp.ID)
+	return resp
+}
+
+func icecubesSubscriptionQuery() url.Values {
+	return url.Values{
+		"subscription[endpoint]":     {"https://example.test/push/device/user@example.org"},
+		"subscription[keys][p256dh]": {"BMYVItYVOX-AHBdtA62Q0i6c-F7MV2Gia3aoDr8mvHkuPBNIOuTLDfmFcnBqoZcQk6BtLcIONbxhHpy2R-mYIUY"},
+		"subscription[keys][auth]":   {"cgna_fzrYLDQyPf5hD7IsA"},
+		"data[alerts][mention]":      {"true"},
+		"data[alerts][favourite]":    {"true"},
+		"policy":                     {"all"},
+	}
+}
+
+// Clients that don't ask for the RFC standard get legacy aesgcm, as on Mastodon.
+func (suite *PushTestSuite) TestPostSubscriptionQueryDefaultsToLegacy() {
+	subscription := suite.postSubscriptionQuery(icecubesSubscriptionQuery())
+	suite.False(subscription.Standard)
+	suite.True(subscription.Alerts.Mention)
+	suite.True(subscription.Alerts.Favourite)
+
+	dbSubscription, err := suite.db.GetWebPushSubscriptionByTokenID(suite.T().Context(), suite.testTokens["local_account_1_push_only"].ID)
+	suite.NoError(err)
+	suite.False(dbSubscription.Standard)
+}
+
+// Every form alert must map to its own flag; favourite used to be dropped
+// and pending.reblog used to set reblog instead.
+func (suite *PushTestSuite) TestPostSubscriptionQueryAlerts() {
+	query := icecubesSubscriptionQuery()
+	query.Set("data[alerts][favourite]", "false")
+	query.Set("data[alerts][pending.reblog]", "true")
+
+	subscription := suite.postSubscriptionQuery(query)
+	suite.True(subscription.Alerts.Mention)
+	suite.False(subscription.Alerts.Favourite)
+	suite.True(subscription.Alerts.PendingReblog)
+	suite.False(subscription.Alerts.Reblog)
+}
+
+func (suite *PushTestSuite) TestPostSubscriptionQueryStandard() {
+	query := icecubesSubscriptionQuery()
+	query.Set("subscription[standard]", "true")
+
+	subscription := suite.postSubscriptionQuery(query)
+	suite.True(subscription.Standard)
+
+	dbSubscription, err := suite.db.GetWebPushSubscriptionByTokenID(suite.T().Context(), suite.testTokens["local_account_1_push_only"].ID)
+	suite.NoError(err)
+	suite.True(dbSubscription.Standard)
+}
+
+func (suite *PushTestSuite) TestPostSubscriptionJSONStandard() {
+	requestJson := `{
+		"subscription": {
+			"endpoint": "https://example.test/push",
+			"keys": {
+				"auth": "cgna/fzrYLDQyPf5hD7IsA==",
+				"p256dh": "BMYVItYVOX+AHBdtA62Q0i6c+F7MV2Gia3aoDr8mvHkuPBNIOuTLDfmFcnBqoZcQk6BtLcIONbxhHpy2R+mYIUY="
+			},
+			"standard": true
+		}
+	}`
+	subscription, err := suite.postSubscription(
+		"local_account_1",
+		"local_account_1_push_only",
+		nil, nil, nil, nil, nil, nil,
+		&requestJson,
+		200,
+	)
+	if suite.NoError(err) {
+		suite.True(subscription.Standard)
 	}
 }

@@ -224,6 +224,9 @@ func validateNormalizeUpdate(request *apimodel.WebPushSubscriptionUpdateRequest)
 	if request.DataAlertsFollowRequest != nil {
 		request.Data.Alerts.FollowRequest = *request.DataAlertsFollowRequest
 	}
+	if request.DataAlertsFavourite != nil {
+		request.Data.Alerts.Favourite = *request.DataAlertsFavourite
+	}
 	if request.DataAlertsMention != nil {
 		request.Data.Alerts.Mention = *request.DataAlertsMention
 	}
@@ -252,7 +255,7 @@ func validateNormalizeUpdate(request *apimodel.WebPushSubscriptionUpdateRequest)
 		request.Data.Alerts.PendingReply = *request.DataAlertsPendingReply
 	}
 	if request.DataAlertsPendingReblog != nil {
-		request.Data.Alerts.Reblog = *request.DataAlertsPendingReblog
+		request.Data.Alerts.PendingReblog = *request.DataAlertsPendingReblog
 	}
 
 	if request.DataPolicy != nil {

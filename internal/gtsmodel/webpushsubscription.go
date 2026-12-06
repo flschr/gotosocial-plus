@@ -44,6 +44,11 @@ type WebPushSubscription struct {
 
 	// Policy controls which accounts are allowed to trigger notifications for this subscription.
 	Policy WebPushNotificationPolicy `bun:",nullzero,notnull,default:1"`
+
+	// Standard selects RFC 8291 (aes128gcm) encryption when true, and the
+	// legacy pre-RFC (aesgcm) encryption Mastodon uses by default when false.
+	// Deliberately no bun default tag: bun would write DEFAULT for false.
+	Standard bool `bun:",notnull"`
 }
 
 // WebPushSubscriptionNotificationFlags is a bitfield representation of a set of NotificationType.

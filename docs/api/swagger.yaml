@@ -4122,8 +4122,9 @@ definitions:
                 type: string
                 x-go-name: Endpoint
             id:
-                description: The id of the push subscription in the database.
-                type: string
+                description: The numeric ID returned for the push subscription.
+                type: integer
+                format: int64
                 x-go-name: ID
             policy:
                 $ref: '#/definitions/WebPushNotificationPolicy'
@@ -4132,9 +4133,7 @@ definitions:
                 type: string
                 x-go-name: ServerKey
             standard:
-                description: |-
-                    Whether the subscription uses RFC or pre-RFC Web Push standards.
-                    For GotoSocial, this is always true.
+                description: Whether the subscription uses RFC Web Push (aes128gcm) instead of legacy Web Push (aesgcm).
                 type: boolean
                 x-go-name: Standard
         title: WebPushSubscription represents a subscription to a Web Push server.
@@ -13637,6 +13636,11 @@ paths:
                   name: subscription[keys][p256dh]
                   required: true
                   type: string
+                - default: false
+                  description: Use RFC Web Push (aes128gcm) instead of legacy Web Push (aesgcm).
+                  in: formData
+                  name: subscription[standard]
+                  type: boolean
                 - default: false
                   description: Receive a push notification when someone has followed you?
                   in: formData

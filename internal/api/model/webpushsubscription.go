@@ -21,8 +21,14 @@ package model
 //
 // swagger:model webPushSubscription
 type WebPushSubscription struct {
-	// The id of the push subscription in the database.
-	ID string `json:"id"`
+	// The id of the push subscription.
+	//
+	// Mastodon serializes this as a JSON number, and some clients (e.g. Ice
+	// Cubes) fail to decode the whole subscription if it is a string. It is
+	// derived from the creation time (Unix milliseconds) of the database ULID,
+	// which stays below 2^53 for JavaScript clients. Subscriptions are looked
+	// up by access token, never by this id.
+	ID int64 `json:"id"`
 
 	// Where push alerts will be sent to.
 	Endpoint string `json:"endpoint"`
@@ -36,8 +42,7 @@ type WebPushSubscription struct {
 	// Which accounts should generate notifications.
 	Policy WebPushNotificationPolicy `json:"policy"`
 
-	// Whether the subscription uses RFC or pre-RFC Web Push standards.
-	// For GotoSocial, this is always true.
+	// Whether the subscription uses RFC (aes128gcm) or pre-RFC (aesgcm) Web Push standards.
 	Standard bool `json:"standard"`
 }
 
@@ -94,6 +99,7 @@ type WebPushSubscriptionCreateRequest struct {
 	SubscriptionEndpoint   *string `form:"subscription[endpoint]" json:"-"`
 	SubscriptionKeysAuth   *string `form:"subscription[keys][auth]" json:"-"`
 	SubscriptionKeysP256dh *string `form:"subscription[keys][p256dh]" json:"-"`
+	SubscriptionStandard   *bool   `form:"subscription[standard]" json:"-"`
 
 	WebPushSubscriptionUpdateRequest
 }
@@ -106,6 +112,10 @@ type WebPushSubscriptionRequestSubscription struct {
 	Endpoint string `json:"endpoint"`
 
 	Keys WebPushSubscriptionRequestSubscriptionKeys `json:"keys"`
+
+	// Standard requests RFC 8291 (aes128gcm) encryption. When false or
+	// omitted, the legacy pre-RFC (aesgcm) encryption is used, as on Mastodon.
+	Standard bool `json:"standard"`
 }
 
 // WebPushSubscriptionRequestSubscriptionKeys is the part of a Web Push subscription that contains auth secrets.

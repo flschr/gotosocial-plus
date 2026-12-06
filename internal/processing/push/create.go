@@ -40,13 +40,7 @@ func (p *Processor) CreateOrReplace(
 		return nil, errWithCode
 	}
 
-	// Clear any previous subscription.
-	if err := p.state.DB.DeleteWebPushSubscriptionByTokenID(ctx, tokenID); err != nil {
-		err := gtserror.Newf("couldn't delete Web Push subscription for token ID %s: %w", tokenID, err)
-		return nil, gtserror.NewErrorInternalError(err)
-	}
-
-	// Insert a new one.
+	// Replace any previous subscription atomically.
 	subscription := &gtsmodel.WebPushSubscription{
 		ID:                id.NewULID(),
 		AccountID:         accountID,
@@ -56,6 +50,7 @@ func (p *Processor) CreateOrReplace(
 		P256dh:            request.Subscription.Keys.P256dh,
 		NotificationFlags: alertsToNotificationFlags(request.Data.Alerts),
 		Policy:            typeutils.APIWebPushNotificationPolicyToWebPushNotificationPolicy(*request.Data.Policy),
+		Standard:          request.Subscription.Standard,
 	}
 
 	if err := p.state.DB.PutWebPushSubscription(ctx, subscription); err != nil {

@@ -132,12 +132,24 @@ func (w *webPushDB) GetWebPushSubscriptionByTokenID(ctx context.Context, tokenID
 }
 
 func (w *webPushDB) PutWebPushSubscription(ctx context.Context, subscription *gtsmodel.WebPushSubscription) error {
-	return w.state.Caches.DB.WebPushSubscription.Store(subscription, func() error {
-		_, err := w.db.NewInsert().
-			Model(subscription).
-			Exec(ctx)
+	_, err := w.db.NewInsert().
+		Model(subscription).
+		On("CONFLICT (token_id) DO UPDATE").
+		Set("id = EXCLUDED.id").
+		Set("account_id = EXCLUDED.account_id").
+		Set("endpoint = EXCLUDED.endpoint").
+		Set("auth = EXCLUDED.auth").
+		Set("p256dh = EXCLUDED.p256dh").
+		Set("notification_flags = EXCLUDED.notification_flags").
+		Set("policy = EXCLUDED.policy").
+		Set("standard = EXCLUDED.standard").
+		Exec(ctx)
+	if err != nil {
 		return err
-	})
+	}
+	w.state.Caches.DB.WebPushSubscription.Invalidate("TokenID", subscription.TokenID)
+	w.state.Caches.OnInvalidateWebPushSubscription(subscription)
+	return nil
 }
 
 func (w *webPushDB) UpdateWebPushSubscription(ctx context.Context, subscription *gtsmodel.WebPushSubscription, columns ...string) error {
@@ -160,27 +172,37 @@ func (w *webPushDB) UpdateWebPushSubscription(ctx context.Context, subscription 
 	}
 
 	// Update cache.
-	w.state.Caches.DB.WebPushSubscription.Put(subscription)
+	w.state.Caches.DB.WebPushSubscription.Invalidate("ID", subscription.ID)
 
 	return nil
 }
 
 func (w *webPushDB) DeleteWebPushSubscriptionByTokenID(ctx context.Context, tokenID string) error {
+	return w.deleteWebPushSubscription(ctx, "token_id", tokenID)
+}
+
+func (w *webPushDB) DeleteWebPushSubscriptionByID(ctx context.Context, id string) error {
+	return w.deleteWebPushSubscription(ctx, "id", id)
+}
+
+func (w *webPushDB) deleteWebPushSubscription(ctx context.Context, column, value string) error {
 	// Deleted partial model for cache invalidation.
 	var deleted gtsmodel.WebPushSubscription
 
 	// Delete subscription, returning subset of columns used by invalidation hook.
 	if _, err := w.db.NewDelete().
 		Model(&deleted).
-		Where("? = ?", bun.Ident("token_id"), tokenID).
-		Returning("?", bun.Ident("account_id")).
+		Where("? = ?", bun.Ident(column), value).
+		Returning("id, account_id").
 		Exec(ctx); // nocollapse
-	err != nil && !errors.Is(err, db.ErrNoEntries) {
+	errors.Is(err, db.ErrNoEntries) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 
-	// Invalidate cached subscription by token ID.
-	w.state.Caches.DB.WebPushSubscription.Invalidate("TokenID", tokenID)
+	// Invalidate only the deleted subscription.
+	w.state.Caches.DB.WebPushSubscription.Invalidate("ID", deleted.ID)
 
 	// Call invalidate hook directly.
 	w.state.Caches.OnInvalidateWebPushSubscription(&deleted)
