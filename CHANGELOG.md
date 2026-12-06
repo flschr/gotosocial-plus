@@ -4,7 +4,7 @@ This changelog summarizes user-visible product features. Individual fixes,
 visual refinements, and internal implementation changes remain available in
 the Git history without becoming separate changelog entries.
 
-## v0.22.3-plus.11 — Unreleased
+## v0.22.3-plus.11 — 2026-12-06
 
 GoToSocial Plus 11 improves Web Push compatibility and makes federation
 delivery failures easier to identify and recover from.
