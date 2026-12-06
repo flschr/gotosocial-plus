@@ -1,10 +1,15 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
 
-assess = runpy.run_path(str(Path(__file__).with_name("social-federation-health")))["assess"]
+monitor = runpy.run_path(str(Path(__file__).with_name("social-federation-health")))
+assess = monitor["assess"]
+main = monitor["main"]
 NOW = 1_800_000_000
 
 
@@ -45,6 +50,25 @@ class FederationMonitorTest(unittest.TestCase):
         ]
         events.extend(outcome(age, 403) for age in (1800, 1850, 1900, -1))
         self.assertEqual([], assess(events + ["malformed journal entry"], NOW))
+
+    def test_local_mode_uses_custom_unit_and_never_calls_report(self):
+        events = [outcome(age, 403) for age in (1000, 1100, 1200, 50, 100, 150)]
+        for entries, expected_status in (([], 0), (events, 1)):
+            with self.subTest(expected_status=expected_status):
+                with (
+                    patch("sys.argv", ["social-federation-health", "--local", "--unit", "custom-gts.service"]),
+                    patch.dict("os.environ", {"HC_FEDERATION_URL": "https://hc-ping.com/test"}),
+                    patch("time.time", return_value=NOW),
+                    patch("subprocess.Popen") as popen,
+                    patch.dict(main.__globals__, {"report": self.fail}),
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    journal = popen.return_value.__enter__.return_value
+                    journal.stdout = entries
+                    journal.wait.return_value = 0
+                    self.assertEqual(main(), expected_status)
+                    self.assertIn("--unit=custom-gts.service", popen.call_args.args[0])
+                    self.assertIn("6/6 failed" if expected_status else "no sustained failures", output.getvalue())
 
 
 if __name__ == "__main__":

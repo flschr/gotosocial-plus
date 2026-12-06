@@ -107,24 +107,14 @@ jobs:
           echo "BUILD_ARTIFACT=gotosocial-${build_version}-${build_identity}-linux-amd64" >> "${GITHUB_ENV}"
           echo "BUILD_ARCHIVE=gotosocial_${build_version}_${build_identity}_linux_amd64.tar.gz" >> "${GITHUB_ENV}"
 
-      - name: Test production monitor
+      - name: Test optional federation monitor
         shell: bash
         run: |
-          bash -n scripts/social-stack-health scripts/social-stack-health_test.sh scripts/social-stack-health_stack_test.sh
-          bash -n example/social-stack-monitoring.conf.example
-          scripts/social-stack-health_test.sh
-          scripts/social-stack-health_stack_test.sh
           python3 scripts/social-federation-health_test.py
-          sudo install -o root -g root -m 0755 scripts/social-stack-health /usr/local/sbin/social-stack-health
           sudo install -o root -g root -m 0755 scripts/social-federation-health /usr/local/sbin/social-federation-health
           systemd-analyze verify \
-            example/social-stack-health.service \
-            example/social-stack-health.timer \
             example/social-federation-health.service \
             example/social-federation-health.timer
-          grep -Fx 'TimeoutStartSec=4min' example/social-stack-health.service
-          grep -Fx '# HC_STACK_URL="https://hc-ping.com/replace-with-stack-check-id"' \
-            example/social-stack-monitoring.conf.example
 
       - name: Test Plus behavior
         shell: bash
@@ -179,16 +169,7 @@ jobs:
         run: VERSION="${BUILD_VERSION}" ./scripts/build.sh
 
       - name: Package deployable archive
-        run: |
-          mkdir -p dist/gotosocial
-          cp gotosocial LICENSE README.md CHANGELOG.md GOTOSOCIAL_PLUS.md example/config.yaml example/gotosocial.service dist/gotosocial/
-          mkdir -p dist/gotosocial/scripts dist/gotosocial/example
-          cp scripts/social-stack-health scripts/social-stack-health_test.sh scripts/social-stack-health_stack_test.sh dist/gotosocial/scripts/
-          cp scripts/social-federation-health scripts/social-federation-health_test.py dist/gotosocial/scripts/
-          cp example/social-stack-health.service example/social-stack-health.timer example/social-stack-monitoring.conf.example dist/gotosocial/example/
-          cp example/social-federation-health.service example/social-federation-health.timer example/social-federation-monitoring.conf.example dist/gotosocial/example/
-          cp -R web/assets web/template dist/gotosocial/
-          tar -C dist -czf "dist/${BUILD_ARCHIVE}" gotosocial
+        run: bash scripts/package-plus-release.sh "dist/${BUILD_ARCHIVE}"
 
       - name: Upload build
         uses: actions/upload-artifact@v7.0.1

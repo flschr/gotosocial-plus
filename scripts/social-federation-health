@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report sustained failures in signed GoToSocial requests to Healthchecks."""
+"""Check for sustained failures in signed GoToSocial requests."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -121,12 +121,15 @@ def report(url, healthy, summary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="evaluate the journal without pinging Healthchecks")
+    parser.add_argument("--unit", default="gotosocial.service", help="systemd unit to read (default: gotosocial.service)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="print the journal assessment without sending a ping")
+    mode.add_argument("--local", action="store_true", help="print the assessment and exit 1 for sustained failures, with no network access")
     args = parser.parse_args()
     now = time.time()
     try:
         with subprocess.Popen(
-            ["/usr/bin/journalctl", "--unit=gotosocial", f"--since=@{int(now - 2 * WINDOW)}",
+            ["/usr/bin/journalctl", f"--unit={args.unit}", f"--since=@{int(now - 2 * WINDOW)}",
              "--output=json", "--no-pager", "--quiet"],
             stdout=subprocess.PIPE, text=True, errors="replace",
         ) as journal:
@@ -140,6 +143,8 @@ def main():
         else:
             summary = "GoToSocial federation: no sustained failures in the last 30 minutes"
         print(summary, flush=True)
+        if args.local:
+            return int(bool(incidents))
         if not args.dry_run:
             report(os.environ.get("HC_FEDERATION_URL", ""), not incidents, summary)
     except (OSError, ValueError) as err:
