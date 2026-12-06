@@ -3334,8 +3334,13 @@ func (c *Converter) WebPushSubscriptionToAPIWebPushSubscription(
 		return nil, gtserror.Newf("error getting VAPID key pair: %w", err)
 	}
 
+	createdAt, err := id.TimeFromULID(subscription.ID)
+	if err != nil {
+		return nil, gtserror.Newf("error parsing time from Web Push subscription id: %w", err)
+	}
+
 	return &apimodel.WebPushSubscription{
-		ID:        subscription.ID,
+		ID:        createdAt.UnixMilli(),
 		Endpoint:  subscription.Endpoint,
 		ServerKey: vapidKeyPair.Public,
 		Alerts: apimodel.WebPushSubscriptionAlerts{
@@ -3354,7 +3359,7 @@ func (c *Converter) WebPushSubscriptionToAPIWebPushSubscription(
 			PendingReblog:    subscription.NotificationFlags.Get(gtsmodel.NotificationPendingReblog),
 		},
 		Policy:   webPushNotificationPolicyToAPIWebPushNotificationPolicy(subscription.Policy),
-		Standard: true,
+		Standard: subscription.Standard,
 	}, nil
 }
 

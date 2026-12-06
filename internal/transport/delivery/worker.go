@@ -20,6 +20,8 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -229,11 +231,16 @@ loop:
 			dlv.Request,
 		)
 
+		if rsp != nil {
+			_ = rsp.Body.Close()
+			if rsp.StatusCode < http.StatusOK || rsp.StatusCode >= http.StatusMultipleChoices {
+				err = fmt.Errorf("inbox returned HTTP %d", rsp.StatusCode)
+				retry = false
+			}
+		}
+
 		switch {
 		case err == nil:
-			// Ensure body closed.
-			_ = rsp.Body.Close()
-
 			// Set successful delivery time.
 			if err := w.db.SetInstanceSuccessfulDelivery(ctx,
 				dlv.Request.Host,

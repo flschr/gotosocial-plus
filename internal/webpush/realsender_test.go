@@ -19,14 +19,20 @@ package webpush_test
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	// for go:linkname
 	_ "unsafe"
 
+	apimodel "code.superseriousbusiness.org/gotosocial/internal/api/model"
 	"code.superseriousbusiness.org/gotosocial/internal/cleaner"
 	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/email"
@@ -248,11 +254,15 @@ func (suite *RealSenderStandardTestSuite) TestRateLimited() {
 	suite.NoError(suite.simulatePushNotification(notificationID, http.StatusTooManyRequests, true, false))
 }
 
-// Test a non-special-cased client error response to sending a push notification.
-// This should delete the subscription.
+// A rejected request must leave the subscription intact for later delivery.
 func (suite *RealSenderStandardTestSuite) TestClientError() {
 	notificationID := suite.testNotifications["local_account_1_like"].ID
-	suite.NoError(suite.simulatePushNotification(notificationID, http.StatusBadRequest, true, true))
+	suite.NoError(suite.simulatePushNotification(notificationID, http.StatusBadRequest, true, false))
+}
+
+func (suite *RealSenderStandardTestSuite) TestExpiredSubscription() {
+	notificationID := suite.testNotifications["local_account_1_like"].ID
+	suite.NoError(suite.simulatePushNotification(notificationID, http.StatusGone, true, true))
 }
 
 // Test a server error response to sending a push notification.
@@ -279,6 +289,88 @@ func (suite *RealSenderStandardTestSuite) TestSendPolicyMismatch() {
 	}
 
 	suite.NoError(suite.simulatePushNotification(notification.ID, 0, false, false))
+}
+
+// A legacy (non-standard) subscription gets an aesgcm notification with
+// pre-RFC headers that Mastodon-only clients such as Ice Cubes can decrypt.
+func (suite *RealSenderStandardTestSuite) TestSendLegacyAESGCM() {
+	ctx := suite.T().Context()
+
+	// Use client keys we control, so the notification can be decrypted.
+	clientPrivate, err := ecdh.P256().GenerateKey(rand.Reader)
+	suite.Require().NoError(err)
+	auth := make([]byte, 16)
+	_, err = rand.Read(auth)
+	suite.Require().NoError(err)
+
+	subscription := suite.testWebPushSubscriptions["local_account_1_token_1"]
+	subscription.P256dh = base64.RawURLEncoding.EncodeToString(clientPrivate.PublicKey().Bytes())
+	subscription.Auth = base64.RawURLEncoding.EncodeToString(auth)
+	subscription.Standard = false
+	suite.Require().NoError(suite.state.DB.UpdateWebPushSubscription(ctx, subscription, "p256dh", "auth", "standard"))
+
+	notification, err := suite.state.DB.GetNotificationByID(ctx, suite.testNotifications["local_account_1_like"].ID)
+	suite.Require().NoError(err)
+	apiNotif, err := suite.typeconverter.NotificationToAPINotification(ctx, notification)
+	suite.Require().NoError(err)
+
+	requests := make(chan *http.Request, 1)
+	bodies := make(chan []byte, 1)
+	suite.webPushHttpClientDo = func(request *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			return nil, err
+		}
+		requests <- request
+		bodies <- body
+		return &http.Response{
+			Status:     http.StatusText(http.StatusCreated),
+			StatusCode: http.StatusCreated,
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	}
+
+	suite.Require().NoError(suite.webPushSender.Send(ctx, notification, apiNotif))
+
+	var request *http.Request
+	select {
+	case request = <-requests:
+	case <-time.After(3 * time.Second):
+		suite.FailNow("push notification was not sent")
+	}
+	body := <-bodies
+
+	suite.Equal(http.MethodPost, request.Method)
+	suite.Equal(subscription.Endpoint, request.URL.String())
+	suite.Equal("aesgcm", request.Header.Get("Content-Encoding"))
+	suite.Equal("172800", request.Header.Get("TTL"))
+	suite.True(strings.HasPrefix(request.Header.Get("Authorization"), "WebPush "))
+
+	vapidKeyPair, err := suite.state.DB.GetVAPIDKeyPair(ctx)
+	suite.Require().NoError(err)
+
+	// Encryption: salt=<b64>; Crypto-Key: dh=<b64>;p256ecdsa=<VAPID public key>.
+	salt, ok := strings.CutPrefix(request.Header.Get("Encryption"), "salt=")
+	suite.Require().True(ok)
+	cryptoKey := request.Header.Get("Crypto-Key")
+	dhPart, vapidPart, ok := strings.Cut(cryptoKey, ";")
+	suite.Require().True(ok, cryptoKey)
+	serverKey, ok := strings.CutPrefix(dhPart, "dh=")
+	suite.Require().True(ok)
+	suite.Equal("p256ecdsa="+vapidKeyPair.Public, vapidPart)
+
+	saltBytes, err := base64.RawURLEncoding.DecodeString(salt)
+	suite.Require().NoError(err)
+	serverKeyBytes, err := base64.RawURLEncoding.DecodeString(serverKey)
+	suite.Require().NoError(err)
+
+	plaintext, err := webpush.DecryptLikeIceCubes(body, saltBytes, auth, clientPrivate, serverKeyBytes)
+	suite.Require().NoError(err)
+
+	pushNotification := &apimodel.WebPushNotification{}
+	suite.Require().NoError(json.Unmarshal(plaintext, pushNotification))
+	suite.Equal(apiNotif.ID, pushNotification.NotificationID)
+	suite.NotEmpty(pushNotification.Title)
 }
 
 func TestRealSenderStandardTestSuite(t *testing.T) {

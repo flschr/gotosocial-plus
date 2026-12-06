@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Exact release version, for example 0.22.3-plus.10 (leave empty for a development build)"
+        description: "Exact release version, for example 0.22.3-plus.11 (leave empty for a development build)"
         required: false
         type: string
 
@@ -40,7 +40,7 @@ jobs:
       GOFLAGS: "-mod=vendor"
       PLUS_BASE_VERSION: "0.22.3"
       PLUS_RELEASE_BRANCH: "plus/v0.22.1"
-      PLUS_DEV_RELEASE: "10"
+      PLUS_DEV_RELEASE: "11"
       GTS_TEST_POSTGRES_DSN: "postgres://gotosocial:gotosocial@localhost:5432/gotosocial_test?sslmode=disable"
 
     steps:
@@ -114,10 +114,14 @@ jobs:
           bash -n example/social-stack-monitoring.conf.example
           scripts/social-stack-health_test.sh
           scripts/social-stack-health_stack_test.sh
+          python3 scripts/social-federation-health_test.py
           sudo install -o root -g root -m 0755 scripts/social-stack-health /usr/local/sbin/social-stack-health
+          sudo install -o root -g root -m 0755 scripts/social-federation-health /usr/local/sbin/social-federation-health
           systemd-analyze verify \
             example/social-stack-health.service \
-            example/social-stack-health.timer
+            example/social-stack-health.timer \
+            example/social-federation-health.service \
+            example/social-federation-health.timer
           grep -Fx 'TimeoutStartSec=4min' example/social-stack-health.service
           grep -Fx '# HC_STACK_URL="https://hc-ping.com/replace-with-stack-check-id"' \
             example/social-stack-monitoring.conf.example
@@ -130,10 +134,12 @@ jobs:
           if ! go test -tags="netgo osusergo static_build kvformat timetzdata" -timeout=20m \
             ./internal/api/model \
             ./internal/api/client/accounts \
+            ./internal/api/client/admin \
             ./internal/api/auth \
             ./internal/util \
             ./internal/api/client/interactionrequests \
             ./internal/api/client/instance \
+            ./internal/api/client/push \
             ./internal/api/util \
             ./internal/bluesky \
             ./internal/cache/timeline \
@@ -145,6 +151,7 @@ jobs:
             ./internal/federation/dereferencing \
             ./internal/federation/federatingdb \
             ./internal/filter/interaction \
+            ./internal/httpclient \
             ./internal/middleware \
             ./internal/oauth \
             ./internal/processing \
@@ -152,8 +159,10 @@ jobs:
             ./internal/processing/interactionrequests \
             ./internal/processing/status \
             ./internal/processing/workers \
+            ./internal/transport/delivery \
             ./internal/typeutils \
             ./internal/api/client/search \
+            ./internal/webpush \
             ./internal/web >"${test_log}" 2>&1
           then
             sed '/func=bundb.queryLogger/d' "${test_log}" |
@@ -175,7 +184,9 @@ jobs:
           cp gotosocial LICENSE README.md CHANGELOG.md GOTOSOCIAL_PLUS.md example/config.yaml example/gotosocial.service dist/gotosocial/
           mkdir -p dist/gotosocial/scripts dist/gotosocial/example
           cp scripts/social-stack-health scripts/social-stack-health_test.sh scripts/social-stack-health_stack_test.sh dist/gotosocial/scripts/
+          cp scripts/social-federation-health scripts/social-federation-health_test.py dist/gotosocial/scripts/
           cp example/social-stack-health.service example/social-stack-health.timer example/social-stack-monitoring.conf.example dist/gotosocial/example/
+          cp example/social-federation-health.service example/social-federation-health.timer example/social-federation-monitoring.conf.example dist/gotosocial/example/
           cp -R web/assets web/template dist/gotosocial/
           tar -C dist -czf "dist/${BUILD_ARCHIVE}" gotosocial
 

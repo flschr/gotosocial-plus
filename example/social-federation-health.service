@@ -1,0 +1,26 @@
+[Unit]
+Description=Check for sustained GoToSocial federation failures
+After=network-online.target gotosocial.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/social-federation-monitoring.conf
+ExecStart=/usr/local/sbin/social-federation-health
+TimeoutStartSec=45s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+MemoryMax=128M
+TasksMax=32
+UMask=0077

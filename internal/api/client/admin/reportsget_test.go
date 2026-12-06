@@ -611,6 +611,13 @@ func (suite *ReportsGetTestSuite) TestReportsGetAll() {
               "me"
             ],
             "manual_approval": []
+          },
+          "can_quote": {
+            "automatic_approval": [
+              "public",
+              "me"
+            ],
+            "manual_approval": []
           }
         },
         "quote_approval": {
@@ -881,6 +888,13 @@ func (suite *ReportsGetTestSuite) TestReportsGetCreatedByAccount() {
               "me"
             ],
             "manual_approval": []
+          },
+          "can_quote": {
+            "automatic_approval": [
+              "public",
+              "me"
+            ],
+            "manual_approval": []
           }
         },
         "quote_approval": {
@@ -1146,6 +1160,13 @@ func (suite *ReportsGetTestSuite) TestReportsGetTargetAccount() {
             "manual_approval": []
           },
           "can_reblog": {
+            "automatic_approval": [
+              "public",
+              "me"
+            ],
+            "manual_approval": []
+          },
+          "can_quote": {
             "automatic_approval": [
               "public",
               "me"

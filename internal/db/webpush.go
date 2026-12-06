@@ -36,7 +36,7 @@ type WebPush interface {
 	// There may not be one, in which case an error will be returned.
 	GetWebPushSubscriptionByTokenID(ctx context.Context, tokenID string) (*gtsmodel.WebPushSubscription, error)
 
-	// PutWebPushSubscription creates an access token's Web Push subscription.
+	// PutWebPushSubscription atomically creates or replaces an access token's Web Push subscription.
 	PutWebPushSubscription(ctx context.Context, subscription *gtsmodel.WebPushSubscription) error
 
 	// UpdateWebPushSubscription updates an access token's Web Push subscription.
@@ -45,6 +45,9 @@ type WebPush interface {
 
 	// DeleteWebPushSubscriptionByTokenID deletes an access token's Web Push subscription, if there is one.
 	DeleteWebPushSubscriptionByTokenID(ctx context.Context, tokenID string) error
+
+	// DeleteWebPushSubscriptionByID deletes only the specified subscription, even if its token has been re-subscribed.
+	DeleteWebPushSubscriptionByID(ctx context.Context, id string) error
 
 	// GetWebPushSubscriptionsByAccountID retrieves an account's list of Web Push subscriptions.
 	GetWebPushSubscriptionsByAccountID(ctx context.Context, accountID string) ([]*gtsmodel.WebPushSubscription, error)

@@ -21,7 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,6 +31,7 @@ import (
 	apimodel "code.superseriousbusiness.org/gotosocial/internal/api/model"
 	"code.superseriousbusiness.org/gotosocial/internal/config"
 	"code.superseriousbusiness.org/gotosocial/internal/db"
+	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
 	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
 	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
@@ -188,9 +189,6 @@ func (r *realSender) sendToSubscription(
 		// To be polite to applications that need to relay them over services like APNS,
 		// which has a max message size of 4 kB, we set this comfortably smaller.
 		recordSize = 2048
-
-		// responseBodyMaxLen limits how much of the Web Push server response we read for error messages.
-		responseBodyMaxLen = 1024
 	)
 
 	// Get the associated access token.
@@ -224,28 +222,47 @@ func (r *realSender) sendToSubscription(
 		return gtserror.Newf("error encoding Web Push notification: %w", err)
 	}
 
-	// Send push notification.
-	resp, err := webpushgo.SendNotificationWithContext(
-		ctx,
-		pushNotificationBytes,
-		&webpushgo.Subscription{
-			Endpoint: subscription.Endpoint,
-			Keys: webpushgo.Keys{
-				Auth:   subscription.Auth,
-				P256dh: subscription.P256dh,
+	// Send push notification, using RFC 8291 (aes128gcm) or the
+	// legacy pre-RFC (aesgcm) encryption the subscription asked for.
+	var resp *http.Response
+	ctx = gtscontext.SetSensitiveRequestURL(ctx)
+	if subscription.Standard {
+		resp, err = webpushgo.SendNotificationWithContext(
+			ctx,
+			pushNotificationBytes,
+			&webpushgo.Subscription{
+				Endpoint: subscription.Endpoint,
+				Keys: webpushgo.Keys{
+					Auth:   subscription.Auth,
+					P256dh: subscription.P256dh,
+				},
 			},
-		},
-		&webpushgo.Options{
-			HTTPClient:      r.httpClient,
-			RecordSize:      recordSize,
-			Subscriber:      "https://" + config.GetHost(),
-			VAPIDPublicKey:  vapidKeyPair.Public,
-			VAPIDPrivateKey: vapidKeyPair.Private,
-			TTL:             int(TTL.Seconds()),
-		},
-	)
+			&webpushgo.Options{
+				HTTPClient:      r.httpClient,
+				RecordSize:      recordSize,
+				Subscriber:      "https://" + config.GetHost(),
+				VAPIDPublicKey:  vapidKeyPair.Public,
+				VAPIDPrivateKey: vapidKeyPair.Private,
+				TTL:             int(TTL.Seconds()),
+			},
+		)
+	} else {
+		resp, err = sendLegacy(
+			ctx,
+			r.httpClient,
+			subscription.Endpoint,
+			subscription.P256dh,
+			subscription.Auth,
+			"https://"+config.GetHost(),
+			vapidKeyPair.Public,
+			vapidKeyPair.Private,
+			TTL,
+			pushNotificationBytes,
+		)
+	}
 	if err != nil {
-		return gtserror.Newf("error sending Web Push notification: %w", err)
+		// Transport errors can include the token-bearing endpoint.
+		return gtserror.Newf("error sending Web Push notification (%T)", err)
 	}
 	defer resp.Body.Close()
 
@@ -254,30 +271,14 @@ func (r *realSender) sendToSubscription(
 	case resp.StatusCode >= 200 && resp.StatusCode <= 299:
 		return nil
 
-	// Temporary outage or some other delivery issue.
-	case resp.StatusCode == http.StatusRequestTimeout ||
-		resp.StatusCode == http.StatusRequestEntityTooLarge ||
-		resp.StatusCode == http.StatusTooManyRequests ||
-		(resp.StatusCode >= 500 && resp.StatusCode <= 599):
-
-		// Try to get the response body.
-		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, responseBodyMaxLen))
-		if err != nil {
-			return gtserror.Newf("error reading Web Push server response: %w", err)
-		}
-
-		// Return the error with its response body.
-		return gtserror.Newf(
-			"unexpected HTTP status %s received when sending Web Push notification: %s",
-			resp.Status,
-			string(bodyBytes),
-		)
-
-	// Some serious error that indicates auth problems, not a Web Push server, etc.
-	// We should not send any more notifications to this subscription. Try to delete it.
-	default:
-		deleteReason := "push server returned HTTP status " + resp.Status
+	// The push service confirmed that this subscription no longer exists.
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		deleteReason := fmt.Sprintf("push server returned HTTP status %d", resp.StatusCode)
 		return r.cleanUpWebPushSubscription(ctx, subscription, deleteReason)
+
+	// A request, authentication, or server error does not invalidate the subscription.
+	default:
+		return gtserror.Newf("unexpected HTTP status %d received when sending Web Push notification", resp.StatusCode)
 	}
 }
 
@@ -288,7 +289,7 @@ func (r *realSender) cleanUpWebPushSubscription(
 	subscription *gtsmodel.WebPushSubscription,
 	reason string,
 ) error {
-	err := r.state.DB.DeleteWebPushSubscriptionByTokenID(ctx, subscription.TokenID)
+	err := r.state.DB.DeleteWebPushSubscriptionByID(ctx, subscription.ID)
 	if err != nil {
 		return gtserror.NewfAt(3, reason+" but failed to delete subscription: %w", err)
 	}

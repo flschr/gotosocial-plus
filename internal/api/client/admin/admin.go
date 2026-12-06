@@ -19,10 +19,12 @@ package admin
 
 import (
 	"net/http"
+	"time"
 
 	apiutil "code.superseriousbusiness.org/gotosocial/internal/api/util"
 	"code.superseriousbusiness.org/gotosocial/internal/processing"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
+	"codeberg.org/gruf/go-cache/v3"
 	"github.com/gin-gonic/gin"
 )
 
@@ -73,6 +75,7 @@ const (
 	InstancesPath                              = BasePath + "/instances"
 	InstancesPathWithID                        = InstancesPath + WithID
 	InstanceClearDeliveryErrorsPath            = InstancesPathWithID + "/clear_delivery_errors"
+	QuoteRequestRetryPath                      = BasePath + "/quote_requests" + WithID + "/retry"
 	RelaySubscriptionsPath                     = BasePath + "/relay_subscriptions"
 	RelaySubscriptionsPathWithID               = RelaySubscriptionsPath + WithID
 	RelaySubscriptionMatchersPath              = RelaySubscriptionsPathWithID + "/matchers"
@@ -85,14 +88,16 @@ const (
 )
 
 type Module struct {
-	processor *processing.Processor
-	state     *state.State
+	processor    *processing.Processor
+	state        *state.State
+	quoteRetries cache.Cache[string, time.Time]
 }
 
 func New(state *state.State, processor *processing.Processor) *Module {
 	return &Module{
-		processor: processor,
-		state:     state,
+		processor:    processor,
+		state:        state,
+		quoteRetries: cache.New[string, time.Time](0, 256),
 	}
 }
 
@@ -192,6 +197,7 @@ func (m *Module) Route(attachHandler func(method string, path string, f ...gin.H
 	attachHandler(http.MethodGet, InstancesPath, m.InstancesGETHandler)
 	attachHandler(http.MethodGet, InstancesPathWithID, m.InstanceGETHandler)
 	attachHandler(http.MethodPost, InstanceClearDeliveryErrorsPath, m.InstanceClearDeliveryErrorsPOSTHandler)
+	attachHandler(http.MethodPost, QuoteRequestRetryPath, m.QuoteRequestRetryPOSTHandler)
 
 	// relays stuff
 	attachHandler(http.MethodGet, RelaySubscriptionsPath, m.RelaySubscriptionsGETHandler)

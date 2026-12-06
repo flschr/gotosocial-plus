@@ -19,16 +19,20 @@ package delivery_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"math/rand"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/httpclient"
 	"code.superseriousbusiness.org/gotosocial/internal/queue"
 	"code.superseriousbusiness.org/gotosocial/internal/transport/delivery"
@@ -45,10 +49,68 @@ func TestDeliveryWorkerPool(t *testing.T) {
 func testDeliveryWorkerPool(t *testing.T, sz int, input []*testrequest) {
 	wp := new(delivery.WorkerPool)
 	allowLocal := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
-	wp.Init(httpclient.New(httpclient.Config{AllowRanges: allowLocal}), nil)
+	wp.Init(httpclient.New(httpclient.Config{AllowRanges: allowLocal}), &deliveryResultDB{})
 	wp.Start(sz)
 	defer wp.Stop()
 	test(t, &wp.Queue, input)
+}
+
+type deliveryResultDB struct {
+	db.DB
+	result chan string
+}
+
+func (d *deliveryResultDB) SetInstanceSuccessfulDelivery(context.Context, string) error {
+	if d.result != nil {
+		d.result <- "success"
+	}
+	return nil
+}
+
+func (d *deliveryResultDB) AddInstanceDeliveryError(_ context.Context, _ string, message string) error {
+	if d.result != nil {
+		d.result <- message
+	}
+	return nil
+}
+
+func TestDeliveryReportsInboxHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		result string
+	}{
+		{http.StatusAccepted, "success"},
+		{http.StatusForbidden, "inbox returned HTTP 403"},
+		{http.StatusNotFound, "inbox returned HTTP 404"},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			inbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer inbox.Close()
+
+			results := &deliveryResultDB{result: make(chan string, 2)}
+			client := httpclient.New(httpclient.Config{AllowRanges: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+			pool := new(delivery.WorkerPool)
+			pool.Init(client, results)
+			pool.Start(1)
+			defer pool.Stop()
+
+			req, err := http.NewRequest(http.MethodPost, inbox.URL+"/inbox", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool.Queue.Push(&delivery.Delivery{Request: httpclient.WrapRequest(req)})
+			select {
+			case result := <-results.result:
+				if result != tc.result {
+					t.Fatalf("got %q, want %q", result, tc.result)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("delivery did not record its result")
+			}
+		})
+	}
 }
 
 func test(

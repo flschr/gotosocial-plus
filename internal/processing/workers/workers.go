@@ -18,8 +18,14 @@
 package workers
 
 import (
+	"context"
+	"errors"
+
+	"code.superseriousbusiness.org/gotosocial/internal/db"
 	"code.superseriousbusiness.org/gotosocial/internal/federation"
 	"code.superseriousbusiness.org/gotosocial/internal/filter/relay"
+	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
+	"code.superseriousbusiness.org/gotosocial/internal/gtsmodel"
 	"code.superseriousbusiness.org/gotosocial/internal/processing/account"
 	"code.superseriousbusiness.org/gotosocial/internal/processing/media"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
@@ -32,6 +38,33 @@ type Processor struct {
 	clientAPI clientAPI
 	fediAPI   fediAPI
 	workers   *workers.Workers
+}
+
+// RetryQuoteRequest resends a stored outbound request using its original
+// ActivityPub ID and the existing post as its instrument.
+func (p *Processor) RetryQuoteRequest(ctx context.Context, requestID string) gtserror.WithCode {
+	f := p.clientAPI.federate
+	req, err := f.state.DB.GetInteractionRequestByID(ctx, requestID)
+	if errors.Is(err, db.ErrNoEntries) {
+		return gtserror.NewErrorNotFound(err, "quote request not found")
+	}
+	if err != nil {
+		return gtserror.NewErrorInternalError(gtserror.Newf("load interaction request: %w", err))
+	}
+	if req.InteractionType != gtsmodel.InteractionQuote || !req.IsPending() {
+		err := gtserror.New("expected a pending quote request")
+		return gtserror.NewErrorConflict(err, err.Error())
+	}
+	if req.Quote == nil || req.Quote.QuoteApprovalURI != "" || !req.InteractingAccount.IsLocal() ||
+		!req.TargetAccount.IsRemote() || req.InteractingAccount.IsMoving() ||
+		!req.InteractingAccount.SuspendedAt.IsZero() {
+		err := gtserror.New("quote cannot be retried")
+		return gtserror.NewErrorConflict(err, err.Error())
+	}
+	if err := f.InteractionRequest(ctx, req); err != nil {
+		return gtserror.NewErrorInternalError(err)
+	}
+	return nil
 }
 
 func New(

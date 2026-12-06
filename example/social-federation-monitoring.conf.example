@@ -1,0 +1,3 @@
+# Install as /etc/social-federation-monitoring.conf with mode 0600.
+# Use a separate Healthchecks.io UUID check with schedule */5 * * * * (UTC).
+# HC_FEDERATION_URL="https://hc-ping.com/replace-with-federation-check-id"
