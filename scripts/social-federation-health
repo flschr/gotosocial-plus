@@ -16,6 +16,8 @@ import urllib.request
 
 
 WINDOW = 15 * 60
+DELETE_COLLECTION_GRACE = 5
+ACCOUNT_COLLECTIONS = ("/collections/featured", "/followers", "/following", "/outbox")
 MIN_FAILURES_PER_WINDOW = 3
 MAX_REPORTED_TARGETS = 8
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
@@ -24,15 +26,18 @@ PING_URL = re.compile(r"https://hc-ping\.com/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9
 HTTP_STATUS = re.compile(r"^(?:http response: )?([1-5][0-9]{2})(?:\s|$)")
 
 
-def event(line, now):
-    """Return one signed HTTP outcome. Ignore previews and expected gone objects."""
+def event(line, now, deleted_accounts):
+    """Track completed deletions and return signed HTTP outcomes relevant to the alarm."""
     try:
         entry = json.loads(line)
         age = now - int(entry["__REALTIME_TIMESTAMP"]) / 1_000_000
         message = entry["MESSAGE"]
         if not isinstance(message, str) or not 0 <= age < 2 * WINDOW:
             return None
-        if "func=httpclient.(*Client).DoOnce " not in message or "pubKeyID=" not in message:
+        if not (
+            "func=account.(*Processor).Delete.func1 " in message
+            or ("func=httpclient.(*Client).DoOnce " in message and "pubKeyID=" in message)
+        ):
             return None
         fields = {}
         for field in shlex.split(message):
@@ -40,6 +45,11 @@ def event(line, now):
             fields[key] = value
             if key == "msg":
                 break
+        if fields.get("func") == "account.(*Processor).Delete.func1":
+            uri = fields.get("uri")
+            if uri and fields.get("msg") == "finished account delete":
+                deleted_accounts[uri] = age
+            return None
         if fields.get("func") != "httpclient.(*Client).DoOnce":
             return None
         if not fields.get("pubKeyID", "").startswith(("https://", "http://")):
@@ -53,6 +63,13 @@ def event(line, now):
         code = int(status[1])
         if not (200 <= code < 300 or code in (401, 403, 429) or 500 <= code < 600):
             return None
+        if method == "GET" and code == 403 and not (url.query or url.fragment):
+            for suffix in ACCOUNT_COLLECTIONS:
+                if url.path.endswith(suffix):
+                    deleted_at = deleted_accounts.get(fields["url"][:-len(suffix)])
+                    if deleted_at is not None and 0 <= deleted_at - age <= DELETE_COLLECTION_GRACE:
+                        return None
+                    break
         family = fields.get("peerIPVersion")
         remote_id = fields.get("remoteRequestID", "")
         return (
@@ -71,8 +88,9 @@ def assess(lines, now):
     windows = defaultdict(lambda: [Counter(), Counter()])
     families = defaultdict(Counter)
     last_ids = {}
+    deleted_accounts = {}
     for line in lines:
-        result = event(line, now)
+        result = event(line, now, deleted_accounts)
         if result is None:
             continue
         key, window, code, family, remote_id = result

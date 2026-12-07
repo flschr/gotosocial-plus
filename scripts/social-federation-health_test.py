@@ -13,20 +13,60 @@ main = monitor["main"]
 NOW = 1_800_000_000
 
 
-def outcome(age, code, host="mastodon.social", method="GET", signed=True, remote_id=""):
+def outcome(age, code, host="mastodon.social", method="GET", signed=True, remote_id="",
+            path="/private/path?test=secret"):
     public_key = " pubKeyID=https://social.example/users/test/main-key" if signed else ""
     correlation = f" remoteRequestID={remote_id}" if remote_id else ""
     return json.dumps({
         "__REALTIME_TIMESTAMP": str((NOW - age) * 1_000_000),
         "MESSAGE": (
             f"func=httpclient.(*Client).DoOnce level=INFO method={method} "
-            f"url=https://{host}/private/path?test=secret{public_key} peerIPVersion=6"
+            f"url=https://{host}{path}{public_key} peerIPVersion=6"
             f'{correlation} msg="{code} fixture"'
         ),
     })
 
 
+def deletion(age, actor, message="finished account delete"):
+    return json.dumps({
+        "__REALTIME_TIMESTAMP": str((NOW - age) * 1_000_000),
+        "MESSAGE": (
+            "func=account.(*Processor).Delete.func1 level=INFO "
+            f'uri=https://mastodon.nu{actor} origin=test msg="{message}"'
+        ),
+    })
+
+
 class FederationMonitorTest(unittest.TestCase):
+    def test_collection_forbiddens_need_recent_completed_delete_of_same_actor(self):
+        for variant in ("confirmed", "missing", "other actor", "too old", "failed", "after",
+                        "other status", "other method"):
+            with self.subTest(variant=variant):
+                events = []
+                # The 22:30:59 and 22:38:00 bursts fall on opposite sides of the 22:35 boundary.
+                for age, actor in ((1141, "/ap/users/100"), (720, "/ap/users/200")):
+                    if variant == "too old":
+                        events.append(deletion(age + 6, actor))
+                    code = 401 if variant == "other status" else 403
+                    method = "POST" if variant == "other method" else "GET"
+                    events.extend(outcome(age, 200, host="mastodon.nu", path=path, method=method)
+                                  for path in (actor + "#rsa-test", actor, "/.well-known/webfinger"))
+                    if variant not in ("missing", "too old", "after"):
+                        events.append(deletion(
+                            age, actor + "0" if variant == "other actor" else actor,
+                            "fatal error during account delete" if variant == "failed"
+                            else "finished account delete",
+                        ))
+                    for suffix in ("/collections/featured", "/followers", "/following", "/outbox"):
+                        events.append(outcome(age, code, host="mastodon.nu", path=actor + suffix,
+                                              method=method, remote_id="remote-123"))
+                    if variant == "after":
+                        events.append(deletion(age - 1, actor))
+                expected = [] if variant == "confirmed" else [
+                    f"mastodon.nu {method}: 8/14 failed; HTTP {code}; IPv6=8; remote request ID remote-123"
+                ]
+                self.assertEqual(expected, assess(events, NOW))
+
     def test_sustained_failure_groups_host_and_method(self):
         events = [outcome(age, 403, remote_id="remote-123") for age in (1000, 1100, 1200, 50, 100, 150)]
         events.extend(outcome(i, 200, method="POST") for i in range(10))
