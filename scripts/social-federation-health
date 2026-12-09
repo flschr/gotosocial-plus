@@ -73,6 +73,7 @@ def event(line, now, deleted_accounts):
         family = fields.get("peerIPVersion")
         remote_id = fields.get("remoteRequestID", "")
         return (
+            fields["url"],
             (host, method),
             int(age >= WINDOW),
             code,
@@ -89,11 +90,17 @@ def assess(lines, now):
     families = defaultdict(Counter)
     last_ids = {}
     deleted_accounts = {}
-    for line in lines:
+    observations = {}
+    for sequence, line in enumerate(lines):
         result = event(line, now, deleted_accounts)
         if result is None:
             continue
-        key, window, code, family, remote_id = result
+        url, (_, method), window, *_ = result
+        # A GET samples a resource. POSTs to the same inbox can deliver distinct activities.
+        observation = (window, url) if method == "GET" else sequence
+        observations[observation] = (sequence, result)
+
+    for _, (_, key, window, code, family, remote_id) in sorted(observations.values()):
         windows[key][window][code] += 1
         if code >= 400:
             families[key][family] += 1
@@ -101,12 +108,16 @@ def assess(lines, now):
                 last_ids[key] = remote_id
 
     incidents = []
+    advisories = []
     for (host, method), counts in sorted(windows.items()):
         failures = [sum(n for code, n in window.items() if code >= 400) for window in counts]
         if not all(
             n >= MIN_FAILURES_PER_WINDOW and n * 2 >= window.total()
             for n, window in zip(failures, counts)
         ):
+            throttled = sum(window[429] for window in counts)
+            if throttled:
+                advisories.append(f"{host} {method}: HTTP 429 on {throttled} evaluated outcomes")
             continue
         key = (host, method)
         status_codes = ", ".join(str(code) for code in sorted(set(counts[0]) | set(counts[1])) if code >= 400)
@@ -116,7 +127,7 @@ def assess(lines, now):
         if key in last_ids:
             details += f"; remote request ID {last_ids[key]}"
         incidents.append(details)
-    return incidents
+    return incidents, advisories
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -151,15 +162,18 @@ def main():
              "--output=json", "--no-pager", "--quiet"],
             stdout=subprocess.PIPE, text=True, errors="replace",
         ) as journal:
-            incidents = assess(journal.stdout, now)
+            incidents, advisories = assess(journal.stdout, now)
             if journal.wait() != 0:
                 raise OSError("could not read the GoToSocial journal")
-        if incidents:
-            summary = "GoToSocial federation: sustained failures\n" + "\n".join(incidents[:MAX_REPORTED_TARGETS])
-            if len(incidents) > MAX_REPORTED_TARGETS:
-                summary += f"\n{len(incidents) - MAX_REPORTED_TARGETS} more affected targets"
-        else:
-            summary = "GoToSocial federation: no sustained failures in the last 30 minutes"
+        summary = (
+            "GoToSocial federation: sustained failures" if incidents
+            else "GoToSocial federation: no sustained failures in the last 30 minutes"
+        )
+        details = incidents + advisories
+        if details:
+            summary += "\n" + "\n".join(details[:MAX_REPORTED_TARGETS])
+        if len(details) > MAX_REPORTED_TARGETS:
+            summary += f"\n{len(details) - MAX_REPORTED_TARGETS} more affected targets"
         print(summary, flush=True)
         if args.local:
             return int(bool(incidents))

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 monitor = runpy.run_path(str(Path(__file__).with_name("social-federation-health")))
@@ -65,22 +65,67 @@ class FederationMonitorTest(unittest.TestCase):
                 expected = [] if variant == "confirmed" else [
                     f"mastodon.nu {method}: 8/14 failed; HTTP {code}; IPv6=8; remote request ID remote-123"
                 ]
-                self.assertEqual(expected, assess(events, NOW))
+                self.assertEqual((expected, []), assess(events, NOW))
 
     def test_sustained_failure_groups_host_and_method(self):
-        events = [outcome(age, 403, remote_id="remote-123") for age in (1000, 1100, 1200, 50, 100, 150)]
+        events = [outcome(age, 403, path=f"/users/{age}", remote_id="remote-123")
+                  for age in (1200, 1100, 1000, 150, 100, 50)]
         events.extend(outcome(i, 200, method="POST") for i in range(10))
         events.extend(outcome(i, 200, host="healthy.example") for i in range(10))
         self.assertEqual(
-            ["mastodon.social GET: 6/6 failed; HTTP 403; IPv6=6; remote request ID remote-123"],
+            (["mastodon.social GET: 6/6 failed; HTTP 403; IPv6=6; remote request ID remote-123"], []),
             assess(events, NOW),
         )
 
     def test_single_window_or_low_failure_rate_does_not_alert(self):
-        first = [outcome(i, 403) for i in range(10)]
-        second = [outcome(i, 403) for i in range(950, 953)]
-        self.assertEqual([], assess(first, NOW))
-        self.assertEqual([], assess(first + second + [outcome(i, 200) for i in range(960, 980)], NOW))
+        first = [outcome(i, 403, path=f"/users/{i}") for i in range(10)]
+        second = [outcome(i, 403, path=f"/users/{i}") for i in range(950, 953)]
+        successes = [outcome(i, 200, path=f"/users/{i}") for i in range(960, 980)]
+        self.assertEqual(([], []), assess(first, NOW))
+        self.assertEqual(([], []), assess(first + second + successes, NOW))
+
+    def test_reply_rate_limit_retries_produce_only_an_advisory(self):
+        events = []
+        for age, actor in ((1700, "alice"), (60, "bob")):
+            path = f"/users/{actor}/statuses/123"
+            for offset in range(4):
+                events.append(outcome(age - offset, 429, host="remote.example",
+                                      path=path + "/replies?only_other_accounts=true&page=true"))
+            events.append(outcome(age - 4, 200, host="remote.example", path=path))
+            if actor == "alice":
+                events.append(outcome(age - 5, 200, host="remote.example",
+                                      path=path + "/replies?only_other_accounts=true&page=true"))
+        self.assertEqual(([], ["remote.example GET: HTTP 429 on 1 evaluated outcomes"]), assess(events, NOW))
+
+    def test_same_inbox_can_receive_multiple_deliveries(self):
+        events = [outcome(age, 503, method="POST", path="/inbox")
+                  for age in (1200, 1100, 1000, 150, 100, 50)]
+        self.assertEqual(
+            (["mastodon.social POST: 6/6 failed; HTTP 503; IPv6=6"], []),
+            assess(events, NOW),
+        )
+
+    def test_rate_limit_advisory_is_sent_with_a_healthy_ping(self):
+        events = [outcome(60, 429, host="remote.example")]
+        ping_url = "https://hc-ping.com/test"
+        report = Mock()
+        with (
+            patch("sys.argv", ["social-federation-health"]),
+            patch.dict("os.environ", {"HC_FEDERATION_URL": ping_url}),
+            patch("time.time", return_value=NOW),
+            patch("subprocess.Popen") as popen,
+            patch.dict(main.__globals__, {"report": report}),
+            redirect_stdout(StringIO()),
+        ):
+            journal = popen.return_value.__enter__.return_value
+            journal.stdout = events
+            journal.wait.return_value = 0
+            self.assertEqual(main(), 0)
+        self.assertEqual(report.call_count, 1)
+        url, healthy, summary = report.call_args.args
+        self.assertEqual(url, ping_url)
+        self.assertTrue(healthy)
+        self.assertIn("remote.example GET: HTTP 429", summary)
 
     def test_preview_gone_and_out_of_window_events_are_ignored(self):
         events = [
@@ -89,10 +134,10 @@ class FederationMonitorTest(unittest.TestCase):
             for code, signed in ((403, False), (404, True), (410, True))
         ]
         events.extend(outcome(age, 403) for age in (1800, 1850, 1900, -1))
-        self.assertEqual([], assess(events + ["malformed journal entry"], NOW))
+        self.assertEqual(([], []), assess(events + ["malformed journal entry"], NOW))
 
     def test_local_mode_uses_custom_unit_and_never_calls_report(self):
-        events = [outcome(age, 403) for age in (1000, 1100, 1200, 50, 100, 150)]
+        events = [outcome(age, 403, path=f"/users/{age}") for age in (1200, 1100, 1000, 150, 100, 50)]
         for entries, expected_status in (([], 0), (events, 1)):
             with self.subTest(expected_status=expected_status):
                 with (
