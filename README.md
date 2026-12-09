@@ -3,8 +3,7 @@
 GoToSocial Plus is a small, independently maintained fork of
 [GoToSocial](https://codeberg.org/superseriousbusiness/gotosocial). It stays
 close to upstream while adding a focused set of compatibility, privacy, and
-publishing improvements used by
-[social.fischr.org](https://social.fischr.org/).
+publishing improvements.
 
 > [!IMPORTANT]
 > GoToSocial Plus is not an official GoToSocial release. Use the
