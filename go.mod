@@ -13,7 +13,7 @@ require (
 	code.superseriousbusiness.org/exif-terminator v0.11.4
 	code.superseriousbusiness.org/gopkg v0.0.0-20260917162940-3a60c829c42b
 	code.superseriousbusiness.org/httpsig v1.5.0
-	code.superseriousbusiness.org/oauth2/v4 v4.5.4-0.20250812115401-3961e46a7384
+	code.superseriousbusiness.org/oauth2/v4 v4.5.4-0.20261211185654-96bf0b0b5520
 	codeberg.org/gruf/go-bytesize v1.0.4
 	codeberg.org/gruf/go-byteutil v1.3.0
 	codeberg.org/gruf/go-cache/v3 v3.6.2
