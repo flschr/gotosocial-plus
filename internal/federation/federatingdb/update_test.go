@@ -19,11 +19,14 @@ package federatingdb_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
+	"code.superseriousbusiness.org/activity/streams"
 	"code.superseriousbusiness.org/gotosocial/internal/ap"
 	"code.superseriousbusiness.org/gotosocial/internal/gtscontext"
+	"code.superseriousbusiness.org/gotosocial/internal/gtserror"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -68,6 +71,37 @@ func (suite *UpdateTestSuite) TestUpdateNewMention() {
 	suite.Equal(ap.ObjectNote, msg.APObjectType)
 	suite.Equal(ap.ActivityUpdate, msg.APActivityType)
 	suite.NotNil(msg.APObject)
+}
+
+func (suite *UpdateTestSuite) TestRejectUpdateForStatusOwnedByAnotherAccount() {
+	var (
+		ctx            = suite.T().Context()
+		update         = suite.testActivities["remote_account_2_status_1_update"]
+		receivingAcct  = suite.testAccounts["local_account_1"]
+		requestingAcct = suite.testAccounts["remote_account_1"]
+	)
+
+	ctx = gtscontext.SetReceivingAccount(ctx, receivingAcct)
+	ctx = gtscontext.SetRequestingAccount(ctx, requestingAcct)
+
+	note := update.Activity.GetActivityStreamsObject().At(0).GetActivityStreamsNote()
+	m, err := ap.Serialize(note)
+	suite.NoError(err)
+	m["attributedTo"] = requestingAcct.URI
+
+	asType, err := streams.ToType(ctx, m)
+	suite.NoError(err)
+
+	err = suite.federatingDB.Update(ctx, asType)
+	suite.Require().Error(err)
+
+	var withCode gtserror.WithCode
+	suite.Require().ErrorAs(err, &withCode)
+	suite.Equal(http.StatusForbidden, withCode.Code())
+	suite.Contains(withCode.Safe(), "was not delivered by owner")
+
+	_, queued := suite.state.Workers.Federator.Queue.Pop()
+	suite.False(queued)
 }
 
 func TestUpdateTestSuite(t *testing.T) {

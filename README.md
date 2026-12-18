@@ -45,7 +45,7 @@ Ready-to-run Linux AMD64 archives are published on the
 [GitHub Releases page](https://github.com/flschr/gotosocial-plus/releases).
 Release names follow `v<GoToSocial version>-plus.<Plus release>`.
 
-GoToSocial Plus currently tracks GoToSocial 0.22.3. Always read the upstream
+GoToSocial Plus currently tracks GoToSocial 0.22.6. Always read the upstream
 release and migration notes before upgrading.
 
 A release archive contains the binary, compiled web assets, templates,

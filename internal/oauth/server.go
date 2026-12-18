@@ -125,6 +125,8 @@ func New(
 				oauth2.AuthorizationCode,
 				oauth2.ClientCredentials,
 			},
+			// GoToSocial Plus binds PKCE to the authorization transaction
+			// across sign-in and consent, so S256 is fully supported here.
 			AllowedCodeChallengeMethods: []oauth2.CodeChallengeMethod{
 				oauth2.CodeChallengeS256,
 			},

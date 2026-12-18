@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Exact release version, for example 0.22.3-plus.11 (leave empty for a development build)"
+        description: "Exact release version, for example 0.22.6-plus.12 (leave empty for a development build)"
         required: false
         type: string
 
@@ -38,9 +38,9 @@ jobs:
     env:
       CGO_ENABLED: "0"
       GOFLAGS: "-mod=vendor"
-      PLUS_BASE_VERSION: "0.22.3"
+      PLUS_BASE_VERSION: "0.22.6"
       PLUS_RELEASE_BRANCH: "plus/v0.22.1"
-      PLUS_DEV_RELEASE: "11"
+      PLUS_DEV_RELEASE: "12"
       GTS_TEST_POSTGRES_DSN: "postgres://gotosocial:gotosocial@localhost:5432/gotosocial_test?sslmode=disable"
 
     steps:

@@ -320,8 +320,17 @@ search budget. Upward and downward pages retain descending result order.
 
 ## Upstream security baseline
 
-GoToSocial Plus 10 is based on upstream v0.22.3, including the v0.22.2 two-factor
-authentication fix and stricter URI host validation during federation. Build with
-Go 1.26.10 or newer. The existing `plus/v0.22.1` branch remains the integration
-branch; artifact versions now use the actual `0.22.3` upstream baseline. Updating
-from v0.22.x requires no upstream schema migration or configuration change.
+The current GoToSocial Plus development line is based on upstream v0.22.6,
+including the v0.22.2 two-factor authentication fix, stricter URI host
+validation, and the ownership check for updates to known remote statuses. Build
+with Go 1.26.10 or newer. The existing `plus/v0.22.1` branch remains the
+integration branch; artifact versions use the actual `0.22.6` upstream baseline.
+Updating from the previous v0.22.x Plus release requires no upstream schema
+migration or configuration change.
+
+Upstream v0.22.6 disables PKCE because its authorization handlers do not retain
+the challenge across sign-in and consent. GoToSocial Plus already binds those
+parameters to the complete authorization transaction, persists them with the
+authorization code, and consumes each code once. It therefore keeps S256 PKCE
+enabled while adopting upstream's compatibility fix for clients that do not send
+a challenge.
