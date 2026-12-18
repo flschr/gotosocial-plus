@@ -224,7 +224,7 @@ code.superseriousbusiness.org/gopkg/xslices
 # code.superseriousbusiness.org/httpsig v1.5.0
 ## explicit; go 1.21
 code.superseriousbusiness.org/httpsig
-# code.superseriousbusiness.org/oauth2/v4 v4.5.4-0.20250812115401-3961e46a7384
+# code.superseriousbusiness.org/oauth2/v4 v4.5.4-0.20261211185654-96bf0b0b5520
 ## explicit; go 1.23.0
 code.superseriousbusiness.org/oauth2/v4
 code.superseriousbusiness.org/oauth2/v4/errors

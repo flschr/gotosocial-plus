@@ -184,23 +184,31 @@ func (s *Server) ValidationAuthorizeRequest(r *http.Request) (*AuthorizeRequest,
 	}
 
 	cc := r.FormValue("code_challenge")
-	if cc == "" && s.Config.ForcePKCE {
+	switch {
+	case cc == "" && s.Config.ForcePKCE:
 		return nil, errors.ErrCodeChallengeRquired
-	}
-	if cc != "" && (len(cc) < 43 || len(cc) > 128) {
+	case cc != "" && (len(cc) < 43 || len(cc) > 128):
 		return nil, errors.ErrInvalidCodeChallengeLen
+	case cc != "" && len(s.Config.AllowedCodeChallengeMethods) == 0:
+		// We don't support code challenge.
+		return nil, errors.ErrInvalidCodeChallenge
 	}
 
-	ccm := oauth2.CodeChallengeMethod(r.FormValue("code_challenge_method"))
-	// set default
-	if ccm == "" {
-		ccm = cmp.Or(
-			s.Config.DefaultCodeChallengeMethod,
-			oauth2.CodeChallengePlain,
-		)
-	}
-	if ccm != "" && !s.CheckCodeChallengeMethod(ccm) {
-		return nil, errors.ErrUnsupportedCodeChallengeMethod
+	// Validate code challenge method
+	// only if code challenge is set.
+	var ccm oauth2.CodeChallengeMethod
+	if cc != "" {
+		ccm = oauth2.CodeChallengeMethod(r.FormValue("code_challenge_method"))
+		if ccm == "" {
+			// set default
+			ccm = cmp.Or(
+				s.Config.DefaultCodeChallengeMethod,
+				oauth2.CodeChallengePlain,
+			)
+		}
+		if !s.CheckCodeChallengeMethod(ccm) {
+			return nil, errors.ErrUnsupportedCodeChallengeMethod
+		}
 	}
 
 	req := &AuthorizeRequest{

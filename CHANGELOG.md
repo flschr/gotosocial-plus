@@ -6,10 +6,29 @@ the Git history without becoming separate changelog entries.
 
 ## Unreleased
 
+### Security and compatibility
+
+- Updated the upstream baseline to GoToSocial 0.22.6. Incoming updates for an
+  already-known remote status are now rejected unless the delivering account
+  owns that status.
+- Updated the OAuth library so `code_challenge_method` is validated only when
+  a PKCE challenge is present. GoToSocial Plus continues to support S256 PKCE
+  across sign-in and consent; clients without PKCE remain supported.
+- Container builds install Yarn explicitly for compatibility with current Node
+  images.
+
+### Operations
+
 - Public archives exclude the deployment-specific Social Stack monitor.
   Existing operators should maintain that check with their host configuration.
 - The optional federation monitor can report locally by exit status and read
   a custom systemd unit. Healthchecks.io remains an opt-in reporting mode.
+
+### Upgrade notes
+
+- The GoToSocial 0.22.6 update has no new database migrations or configuration
+  changes compared with the previous 0.22.x Plus release.
+- Deploy the binary, web assets, and templates from the same release archive.
 
 ## v0.22.3-plus.11 — 2026-12-06
 

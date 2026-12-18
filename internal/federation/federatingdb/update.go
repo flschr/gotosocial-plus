@@ -172,6 +172,11 @@ func (f *DB) updateStatusable(
 		// For forwarded updates, set a nil AS
 		// status to force refresh from remote.
 		statusable = nil
+	} else if status.AccountID != requesting.ID {
+		// This is someone delivering an Update for someone
+		// else's status, return 403 Forbidden for this.
+		text := "update for " + statusURIStr + " was not delivered by owner"
+		return gtserror.NewErrorForbidden(errors.New(text), text)
 	}
 
 	// Queue an UPDATE NOTE activity to our fedi API worker,
