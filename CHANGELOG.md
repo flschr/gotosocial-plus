@@ -4,7 +4,10 @@ This changelog summarizes user-visible product features. Individual fixes,
 visual refinements, and internal implementation changes remain available in
 the Git history without becoming separate changelog entries.
 
-## Unreleased
+## v0.22.6-plus.12 — 2026-12-20
+
+GoToSocial Plus 12 updates the upstream baseline to GoToSocial 0.22.6 and
+includes its security fix for federated status updates.
 
 ### Security and compatibility
 
@@ -19,6 +22,10 @@ the Git history without becoming separate changelog entries.
 
 ### Operations
 
+- Release archives contain the canonical `web/assets` and `web/template`
+  directories expected by the default configuration. Byte-identical top-level
+  `assets` and `template` copies remain available for compatibility with older
+  Plus deployment scripts.
 - Public archives exclude the deployment-specific Social Stack monitor.
   Existing operators should maintain that check with their host configuration.
 - The optional federation monitor can report locally by exit status and read
