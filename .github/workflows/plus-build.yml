@@ -171,6 +171,9 @@ jobs:
       - name: Package deployable archive
         run: bash scripts/package-plus-release.sh "dist/${BUILD_ARCHIVE}"
 
+      - name: Verify release archive
+        run: bash scripts/verify-plus-release.sh "dist/${BUILD_ARCHIVE}" "${BUILD_VERSION}"
+
       - name: Upload build
         uses: actions/upload-artifact@v7.0.1
         with:
