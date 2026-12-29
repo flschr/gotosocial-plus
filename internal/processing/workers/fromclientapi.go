@@ -285,6 +285,7 @@ func (p *clientAPI) CreateStatus(ctx context.Context, cMsg *messages.FromClientA
 	if !ok {
 		return gtserror.Newf("%T not parseable as *gtsmodel.Status", cMsg.GTSModel)
 	}
+	notifyBlog(ctx, status, "update")
 
 	if err := p.surfacer.TimelineAndNotifyStatus(ctx, status); err != nil {
 		log.Errorf(ctx, "error timelining and notifying status: %v", err)
@@ -843,6 +844,7 @@ func (p *clientAPI) UpdateStatus(ctx context.Context, cMsg *messages.FromClientA
 	if !ok {
 		return gtserror.Newf("cannot cast %T -> *gtsmodel.Status", cMsg.GTSModel)
 	}
+	notifyBlog(ctx, status, "status.update")
 
 	// Federate the updated status changes out remotely.
 	if err := p.federate.UpdateStatus(ctx, status); err != nil {
@@ -1085,6 +1087,8 @@ func (p *clientAPI) DeleteStatus(ctx context.Context, cMsg *messages.FromClientA
 		wipe,
 	); err != nil {
 		log.Errorf(ctx, "error deleting status %s: %v", status.URI, err)
+	} else {
+		notifyBlog(ctx, status, "delete")
 	}
 	// The local stub prevents an older upsert from recreating the remote copy.
 	// The account lock also covers any publication already in progress.

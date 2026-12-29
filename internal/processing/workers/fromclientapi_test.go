@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -283,6 +284,7 @@ func (suite *FromClientAPITestSuite) TestProcessCreateStatusWithNotification() {
 	}
 
 	// Process the new status.
+	defer expectBlogEvent(suite.T(), status, "update")()
 	if err := testStructs.Processor.Workers().ProcessFromClientAPI(
 		ctx,
 		&messages.FromClientAPI{
@@ -2044,6 +2046,7 @@ func (suite *FromClientAPITestSuite) TestProcessUpdateStatusWithFollowedHashtag(
 	}
 
 	// Update the status.
+	defer expectBlogEvent(suite.T(), status, "status.update")()
 	if err := testStructs.Processor.Workers().ProcessFromClientAPI(
 		ctx,
 		&messages.FromClientAPI{
@@ -2173,6 +2176,7 @@ func (suite *FromClientAPITestSuite) TestProcessStatusDelete() {
 	)
 
 	// Process the status delete.
+	defer expectBlogEvent(suite.T(), deletedStatus, "delete")()
 	if err := testStructs.Processor.Workers().ProcessFromClientAPI(
 		ctx,
 		&messages.FromClientAPI{
@@ -2217,4 +2221,18 @@ func (suite *FromClientAPITestSuite) TestProcessStatusDelete() {
 
 func TestFromClientAPITestSuite(t *testing.T) {
 	suite.Run(t, &FromClientAPITestSuite{})
+}
+
+func expectBlogEvent(t *testing.T, status *gtsmodel.Status, event string) func() {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PUREBLOG_ACCOUNT_ID", status.AccountID)
+	t.Setenv("PUREBLOG_EVENT_DIR", dir)
+	return func() {
+		t.Helper()
+		matches, err := filepath.Glob(filepath.Join(dir, status.ID+"."+event+".*"))
+		if err != nil || len(matches) != 1 {
+			t.Errorf("expected one %s event, got %v (%v)", event, matches, err)
+		}
+	}
 }

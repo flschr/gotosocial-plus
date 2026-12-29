@@ -59,6 +59,7 @@ import (
 	"code.superseriousbusiness.org/gotosocial/internal/observability"
 	"code.superseriousbusiness.org/gotosocial/internal/oidc"
 	"code.superseriousbusiness.org/gotosocial/internal/processing"
+	blogworkers "code.superseriousbusiness.org/gotosocial/internal/processing/workers"
 	"code.superseriousbusiness.org/gotosocial/internal/router"
 	"code.superseriousbusiness.org/gotosocial/internal/state"
 	gtsstorage "code.superseriousbusiness.org/gotosocial/internal/storage"
@@ -397,6 +398,12 @@ func Start(ctx context.Context) error {
 	state.Workers.Delivery.Init(client, state.DB)
 	state.Workers.Client.Process = process.Workers().ProcessFromClientAPI
 	state.Workers.Federator.Process = process.Workers().ProcessFromFediAPI
+
+	unregisterBlog, blogErr := blogworkers.RegisterBlogProducer()
+	if blogErr != nil {
+		log.Errorf(ctx, "cannot register blog event producer: %v", blogErr)
+	}
+	defer unregisterBlog()
 
 	// Now start workers!
 	state.Workers.Start()
