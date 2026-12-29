@@ -347,3 +347,9 @@ and check their public state with the API. No content or tokens are written.
 File creation errors are logged and do not interrupt federation. After such an
 error the consumer needs a manual reconciliation. This hook does not cover
 moderator actions or database maintenance.
+
+Under systemd the server also creates an empty registration file named
+`.producer-<account ID>-<INVOCATION_ID>` for this start. It removes it on
+graceful exit. Consumers verify the current invocation and disregard stale
+markers from earlier processes. A failed registration is logged without
+blocking GoToSocial startup.

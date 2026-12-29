@@ -29,3 +29,26 @@ func TestBlogEvents(t *testing.T) {
 		t.Fatal("invalid event accepted")
 	}
 }
+
+func TestBlogProducer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PUREBLOG_EVENT_DIR", dir)
+	t.Setenv("PUREBLOG_ACCOUNT_ID", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+	t.Setenv("INVOCATION_ID", "1234567890abcdef1234567890abcdef")
+	cleanup, err := RegisterBlogProducer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RegisterBlogProducer(); err == nil {
+		t.Fatal("duplicate registration succeeded")
+	}
+	cleanup()
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("stale registration: %v %v", files, err)
+	}
+	t.Setenv("PUREBLOG_ACCOUNT_ID", "../invalid")
+	if _, err := RegisterBlogProducer(); err == nil {
+		t.Fatal("invalid configuration accepted")
+	}
+}
