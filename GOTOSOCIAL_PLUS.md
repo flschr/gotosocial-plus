@@ -334,3 +334,16 @@ parameters to the complete authorization transaction, persists them with the
 authorization code, and consumes each code once. It therefore keeps S256 PKCE
 enabled while adopting upstream's compatibility fix for clients that do not send
 a challenge.
+
+## Optional local blog events
+
+Set both `PUREBLOG_ACCOUNT_ID` (local account ID) and `PUREBLOG_EVENT_DIR`
+(absolute, private directory writable by this service and its local consumer)
+to enable status notifications. Leave the account unset to disable the hook.
+Local creation, editing and deletion of that account's public statuses create
+unique empty files named `<ULID>.<update|status.update|delete>.<digits>`.
+A consumer should store notifications durably before unlinking, coalesce IDs
+and check their public state with the API. No content or tokens are written.
+File creation errors are logged and do not interrupt federation. After such an
+error the consumer needs a manual reconciliation. This hook does not cover
+moderator actions or database maintenance.
