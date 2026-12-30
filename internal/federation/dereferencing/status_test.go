@@ -772,3 +772,54 @@ func getPollVotes(status *gtsmodel.Status) []int {
 	}
 	return nil
 }
+
+func (suite *StatusTestSuite) TestMicroblogConversationParent() {
+	ctx := suite.T().Context()
+	owner := suite.testAccounts["local_account_1"]
+	author := suite.testAccounts["remote_account_1"]
+	follow := testrig.NewTestFollows()["local_account_1_local_account_2"]
+	follow.ID = "01F8PYDCE8XE23GRE5DPZJDZDY"
+	follow.URI = owner.URI + "/follow/" + follow.ID
+	follow.TargetAccountID = author.ID
+	suite.Require().NoError(suite.db.PutFollow(ctx, follow))
+
+	for i, tc := range []struct {
+		parent string
+		gone   bool
+		keep   bool
+	}{
+		{"https://micro.blog/activitypub/conversation/kaa/103503778", false, true},
+		{"https://micro.blog/activitypub/conversation/kaa/103503779", true, false},
+		{"https://micro.blog.example.org/activitypub/conversation/kaa/103503778", false, false},
+		{"https://micro.blog/other/103503778", false, false},
+	} {
+		if tc.gone {
+			suite.client.TestTombstones[tc.parent] = &gtsmodel.Tombstone{URI: tc.parent}
+		}
+		uri := fmt.Sprintf("%s/statuses/%d", author.URI, i)
+		reply := testrig.NewAPNote(&testrig.NewAPNoteParams{
+			ID:           testrig.URLMustParse(uri),
+			URL:          testrig.URLMustParse(fmt.Sprintf("https://micro.blog/author/%d", i)),
+			CreatedAt:    time.Now().Add(-time.Minute),
+			Content:      "A reply",
+			AttributedTo: testrig.URLMustParse(author.URI),
+			To:           []*url.URL{ap.PublicIRI()},
+			InReplyTo:    testrig.URLMustParse(tc.parent),
+		})
+		_, _, err := suite.dereferencer.RefreshStatus(ctx, owner.Username, &gtsmodel.Status{URI: uri}, reply, nil)
+		suite.Require().NoError(err)
+		suite.Positive(suite.client.RequestCount(tc.parent))
+		stored, err := suite.db.GetStatusByURI(ctx, uri)
+		suite.Require().NoError(err)
+		suite.Empty(stored.InReplyToID)
+		suite.Empty(stored.InReplyToAccountID)
+		if tc.keep {
+			suite.Equal(tc.parent, stored.InReplyToURI)
+		} else {
+			suite.Empty(stored.InReplyToURI)
+		}
+		visible, err := suite.visFilter.StatusHomeTimelineable(ctx, owner, stored)
+		suite.Require().NoError(err)
+		suite.Equal(!tc.keep, visible, tc.parent)
+	}
+}

@@ -142,6 +142,13 @@ func (d *Dereferencer) dereferenceStatusAncestors(
 		// view the status (it's followers-only and
 		// we don't follow, for example).
 		case code == http.StatusNotFound:
+			// Micro.blog can return 404 for a conversation item still
+			// visible on the web. Keep its explicit URI so timeline
+			// filtering treats this as an unresolved reply. The HTML
+			// thread root may be a different post by a different author.
+			if isMicroblogConversation(uri) {
+				return nil
+			}
 
 			// If this reply is followers-only or stricter,
 			// we can safely assume the status it replies
