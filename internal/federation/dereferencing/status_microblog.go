@@ -20,6 +20,12 @@ import (
 
 const microblogReplyPageMaxSize = 2 << 20
 
+func isMicroblogConversation(uri *url.URL) bool {
+	return uri.Scheme == "https" &&
+		strings.EqualFold(uri.Host, "micro.blog") &&
+		strings.HasPrefix(uri.Path, "/activitypub/conversation/")
+}
+
 func (d *Dereferencer) enrichMicroblogInReplyTo(
 	ctx context.Context,
 	requestUser string,
